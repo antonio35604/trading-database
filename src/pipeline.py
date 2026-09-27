@@ -123,7 +123,7 @@ def update_market_cap(conn: sqlite3.Connection, ticker: str, trade_date: str, ma
         SET market_cap = ?
         WHERE ticker = ? AND trade_date = ?
     """, (market_cap, ticker, trade_date))
-    
+
 def tiingo_prices(ticker: str) -> list[dict]:
     if not TOKEN:
         raise RuntimeError("Falta TIINGO_API_TOKEN en .env")
@@ -277,7 +277,7 @@ def run() -> None:
 
     for ticker in TICKERS:
         upsert_instrument(conn, ticker)
-        
+
         metadata = {}
         try:
             metadata = fetch_yfinance_metadata(ticker)
@@ -288,12 +288,12 @@ def run() -> None:
                 (run_type, ticker, source, run_time, status, message)
                 VALUES (?, ?, ?, ?, ?, ?)
             """, ("metadata", ticker, "yfinance", utc_now(), "error", str(exc)))
-            
-        try:            
+
+        try:
             rows = tiingo_prices(ticker)
             for row in rows:
                 save_price(conn, ticker, row)
-            
+
             latest_trade_date = rows[-1]["date"][:10]
             update_market_cap(
                 conn,
@@ -301,7 +301,7 @@ def run() -> None:
                 latest_trade_date,
                 metadata.get("market_cap"),
             )
-            
+
             validation = validate_with_yfinance(ticker, rows[-1])
             conn.execute("""
                 INSERT INTO data_quality_log
