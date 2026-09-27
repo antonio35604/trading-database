@@ -1,0 +1,324 @@
+from __future__ import annotations
+
+import os
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pandas as pd
+import requests
+from dotenv import load_dotenv
+from datetime import datetime, timedelta, timezone
+
+BASE_DIR = Path(__file__).resolve().parents[1]
+DATA_DIR = BASE_DIR / "data"
+DB_PATH = DATA_DIR / "trading.db"
+DATA_DIR.mkdir(exist_ok=True)
+
+load_dotenv(BASE_DIR / ".env")
+TOKEN = os.getenv("TIINGO_API_TOKEN", "").strip()
+TICKERS = [x.strip().upper() for x in os.getenv("TICKERS", "").split(",") if x.strip()]
+VALIDATE = os.getenv("VALIDATE_WITH_YFINANCE", "true").lower() == "true"
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def connect() -> sqlite3.Connection:
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute("PRAGMA foreign_keys = ON")
+    return conn
+
+
+def initialize_db(conn: sqlite3.Connection) -> None:
+    conn.executescript("""
+    CREATE TABLE IF NOT EXISTS instruments (
+        ticker TEXT PRIMARY KEY,
+        name TEXT,
+        exchange TEXT,
+        sector TEXT,
+        industry TEXT,
+        asset_type TEXT NOT NULL DEFAULT 'stock',
+        currency TEXT DEFAULT 'USD',
+        is_active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS market_daily (
+        ticker TEXT NOT NULL,
+        trade_date TEXT NOT NULL,
+        open REAL,
+        high REAL,
+        low REAL,
+        close REAL,
+        adj_close REAL,
+        volume INTEGER,
+        daily_change REAL,
+        daily_change_pct REAL,
+        market_cap REAL,
+        source TEXT NOT NULL,
+        downloaded_at TEXT NOT NULL,
+        PRIMARY KEY (ticker, trade_date),
+        FOREIGN KEY (ticker) REFERENCES instruments(ticker)
+    );
+
+    CREATE TABLE IF NOT EXISTS data_quality_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        run_type TEXT NOT NULL,
+        ticker TEXT,
+        source TEXT,
+        run_time TEXT NOT NULL,
+        status TEXT NOT NULL,
+        message TEXT
+    );
+    """)
+    conn.commit()
+
+
+def upsert_instrument(conn: sqlite3.Connection, ticker: str) -> None:
+    now = utc_now()
+    conn.execute("""
+        INSERT INTO instruments (ticker, created_at, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(ticker) DO UPDATE SET updated_at=excluded.updated_at
+    """, (ticker, now, now))
+
+def fetch_yfinance_metadata(ticker: str) -> dict:
+    import yfinance as yf
+
+    info = yf.Ticker(ticker).info
+    return {
+        "name": info.get("longName") or info.get("shortName"),
+        "exchange": info.get("exchange"),
+        "sector": info.get("sector"),
+        "industry": info.get("industry"),
+        "currency": info.get("currency") or "USD",
+        "market_cap": info.get("marketCap"),
+    }
+
+
+def save_metadata(conn: sqlite3.Connection, ticker: str, metadata: dict) -> None:
+    now = utc_now()
+    conn.execute("""
+        UPDATE instruments
+        SET name = ?, exchange = ?, sector = ?, industry = ?,
+            currency = ?, updated_at = ?
+        WHERE ticker = ?
+    """, (
+        metadata.get("name"),
+        metadata.get("exchange"),
+        metadata.get("sector"),
+        metadata.get("industry"),
+        metadata.get("currency") or "USD",
+        now,
+        ticker,
+    ))
+
+
+def update_market_cap(conn: sqlite3.Connection, ticker: str, trade_date: str, market_cap):
+    conn.execute("""
+        UPDATE market_daily
+        SET market_cap = ?
+        WHERE ticker = ? AND trade_date = ?
+    """, (market_cap, ticker, trade_date))
+    
+def tiingo_prices(ticker: str) -> list[dict]:
+    if not TOKEN:
+        raise RuntimeError("Falta TIINGO_API_TOKEN en .env")
+
+    url = f"https://api.tiingo.com/tiingo/daily/{ticker}/prices"
+    start_date = (datetime.now(timezone.utc) - timedelta(days=10)).strftime("%Y-%m-%d")
+    response = requests.get(
+        url,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Token {TOKEN}",
+        },
+        params={"resampleFreq": "daily", "startDate": start_date},
+        timeout=30,
+    )
+    response.raise_for_status()
+    rows = response.json()
+    if not rows:
+        raise ValueError("Tiingo no devolvió datos")
+    return rows[-2:]
+
+
+def previous_close(conn: sqlite3.Connection, ticker: str, trade_date: str):
+    row = conn.execute("""
+        SELECT close FROM market_daily
+        WHERE ticker = ? AND trade_date < ?
+        ORDER BY trade_date DESC LIMIT 1
+    """, (ticker, trade_date)).fetchone()
+    return row[0] if row else None
+
+
+def save_price(conn: sqlite3.Connection, ticker: str, row: dict) -> None:
+    trade_date = row["date"][:10]
+    close = row.get("close")
+    previous = previous_close(conn, ticker, trade_date)
+    change = close - previous if close is not None and previous is not None else None
+    change_pct = change / previous * 100 if change is not None and previous else None
+
+    conn.execute("""
+        INSERT INTO market_daily (
+            ticker, trade_date, open, high, low, close, adj_close, volume,
+            daily_change, daily_change_pct, market_cap, source, downloaded_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(ticker, trade_date) DO UPDATE SET
+            open=excluded.open,
+            high=excluded.high,
+            low=excluded.low,
+            close=excluded.close,
+            adj_close=excluded.adj_close,
+            volume=excluded.volume,
+            daily_change=excluded.daily_change,
+            daily_change_pct=excluded.daily_change_pct,
+            market_cap=excluded.market_cap,
+            source=excluded.source,
+            downloaded_at=excluded.downloaded_at
+    """, (
+        ticker, trade_date, row.get("open"), row.get("high"), row.get("low"),
+        close, row.get("adjClose"), row.get("volume"), change, change_pct,
+        None, "tiingo", utc_now()
+    ))
+
+
+def validate_with_yfinance(ticker: str, tiingo_row: dict) -> str:
+    if not VALIDATE:
+        return "validación desactivada"
+    try:
+        import yfinance as yf
+        data = yf.download(ticker, period="5d", interval="1d", auto_adjust=False, progress=False)
+        if data.empty:
+            return "sin datos yfinance"
+        latest = float(data["Close"].iloc[-1].squeeze())
+        tiingo_close = float(tiingo_row["close"])
+        difference_pct = abs(latest - tiingo_close) / tiingo_close * 100
+        return f"ok; diferencia cierre={difference_pct:.4f}%"
+    except Exception as exc:
+        return f"error validación: {exc}"
+
+
+def export_current(conn: sqlite3.Connection) -> None:
+    current_query = """
+        SELECT
+            m.ticker,
+            i.name,
+            i.exchange,
+            i.sector,
+            i.industry,
+            i.currency,
+            m.trade_date,
+            m.open,
+            m.high,
+            m.low,
+            m.close,
+            m.adj_close,
+            m.volume,
+            m.daily_change,
+            m.daily_change_pct,
+            m.market_cap,
+            m.source,
+            m.downloaded_at
+        FROM market_daily AS m
+        JOIN instruments AS i
+          ON i.ticker = m.ticker
+        JOIN (
+            SELECT ticker, MAX(trade_date) AS trade_date
+            FROM market_daily
+            GROUP BY ticker
+        ) AS latest
+          ON latest.ticker = m.ticker
+         AND latest.trade_date = m.trade_date
+        ORDER BY m.ticker;
+    """
+
+    current_df = pd.read_sql_query(current_query, conn)
+    current_df.to_csv(DATA_DIR / "market_current.csv", index=False)
+
+    history_query = """
+        SELECT
+            m.ticker,
+            i.name,
+            i.exchange,
+            i.sector,
+            i.industry,
+            i.currency,
+            m.trade_date,
+            m.open,
+            m.high,
+            m.low,
+            m.close,
+            m.adj_close,
+            m.volume,
+            m.daily_change,
+            m.daily_change_pct,
+            m.market_cap,
+            m.source,
+            m.downloaded_at
+        FROM market_daily AS m
+        JOIN instruments AS i
+          ON i.ticker = m.ticker
+        ORDER BY m.ticker, m.trade_date;
+    """
+
+    history_df = pd.read_sql_query(history_query, conn)
+    history_df.to_csv(DATA_DIR / "market_history.csv", index=False)
+
+def run() -> None:
+    if not TICKERS:
+        raise RuntimeError("Define TICKERS en .env")
+
+    conn = connect()
+    initialize_db(conn)
+
+    for ticker in TICKERS:
+        upsert_instrument(conn, ticker)
+        
+        metadata = {}
+        try:
+            metadata = fetch_yfinance_metadata(ticker)
+            save_metadata(conn, ticker, metadata)
+        except Exception as exc:
+            conn.execute("""
+                INSERT INTO data_quality_log
+                (run_type, ticker, source, run_time, status, message)
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, ("metadata", ticker, "yfinance", utc_now(), "error", str(exc)))
+            
+        try:            
+            rows = tiingo_prices(ticker)
+            for row in rows:
+                save_price(conn, ticker, row)
+            
+            latest_trade_date = rows[-1]["date"][:10]
+            update_market_cap(
+                conn,
+                ticker,
+                latest_trade_date,
+                metadata.get("market_cap"),
+            )
+            
+            validation = validate_with_yfinance(ticker, rows[-1])
+            conn.execute("""
+                INSERT INTO data_quality_log
+                (run_type, ticker, source, run_time, status, message)
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, ("daily", ticker, "tiingo/yfinance", utc_now(), "ok", validation))
+        except Exception as exc:
+            conn.execute("""
+                INSERT INTO data_quality_log
+                (run_type, ticker, source, run_time, status, message)
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, ("daily", ticker, "tiingo", utc_now(), "error", str(exc)))
+
+    conn.commit()
+    export_current(conn)
+    conn.close()
+
+
+if __name__ == "__main__":
+    run()
