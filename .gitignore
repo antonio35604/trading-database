@@ -8,3 +8,6 @@ data/*.db
 data/*.db-*
 data/*.csv
 *.pine
+
+.vscode/*
+!.vscode/settings.json
