@@ -9,8 +9,50 @@ import unittest
 
 from src.pipeline import initialize_db, save_price, upsert_instrument
 
+import csv
+import tempfile
+from pathlib import Path
 
 class MarketDatabaseTests(unittest.TestCase):
+    def test_export_current_contains_latest_row_per_ticker(self):
+        upsert_instrument(self.conn, "MSFT")
+
+        for ticker, date, close in [
+            ("AAPL", "2026-09-22T00:00:00.000Z", 100.0),
+            ("AAPL", "2026-09-23T00:00:00.000Z", 105.0),
+            ("MSFT", "2026-09-23T00:00:00.000Z", 200.0),
+        ]:
+            save_price(
+                self.conn,
+                ticker,
+                {
+                    "date": date,
+                    "close": close,
+                    "adjClose": close,
+                    "volume": 1000,
+                },
+            )
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with patch.object(pipeline, "DATA_DIR", Path(temp_dir)):
+                pipeline.export_current(self.conn)
+
+            current_file = Path(temp_dir) / "market_current.csv"
+            history_file = Path(temp_dir) / "market_history.csv"
+
+            self.assertTrue(current_file.exists())
+            self.assertTrue(history_file.exists())
+
+            with current_file.open(encoding="utf-8", newline="") as file:
+                rows = list(csv.DictReader(file))
+
+        self.assertEqual(len(rows), 2)
+
+        exported = {row["ticker"]: row for row in rows}
+        self.assertEqual(exported["AAPL"]["trade_date"], "2026-09-23")
+        self.assertEqual(exported["AAPL"]["close"], "105.0")
+        self.assertEqual(exported["MSFT"]["trade_date"], "2026-09-23")
+
     def setUp(self):
         self.conn = sqlite3.connect(":memory:")
         self.conn.execute("PRAGMA foreign_keys = ON")
