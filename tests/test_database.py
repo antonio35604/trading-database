@@ -123,6 +123,6 @@ class TiingoClientTests(unittest.TestCase):
             pipeline.tiingo_prices("AAPL")
 
         response.json.assert_not_called()
-        
+
 if __name__ == "__main__":
     unittest.main()
