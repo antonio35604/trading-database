@@ -1,3 +1,9 @@
+import os
+from unittest.mock import MagicMock, patch
+
+import requests
+import src.pipeline as pipeline
+
 import sqlite3
 import unittest
 
@@ -82,6 +88,41 @@ class MarketDatabaseTests(unittest.TestCase):
 
         self.assertEqual(result, (1, 101.0, 1100))
 
+class TiingoClientTests(unittest.TestCase):
+    def setUp(self):
+        self.original_token = pipeline.TOKEN
+        pipeline.TOKEN = "test-token"
 
+    def tearDown(self):
+        pipeline.TOKEN = self.original_token
+
+    def test_tiingo_prices_requires_token(self):
+        pipeline.TOKEN = ""
+
+        with self.assertRaisesRegex(RuntimeError, "Falta TIINGO_API_TOKEN"):
+            pipeline.tiingo_prices("AAPL")
+
+    @patch("src.pipeline.requests.get")
+    def test_tiingo_prices_rejects_empty_response(self, mock_get):
+        response = MagicMock()
+        response.json.return_value = []
+        mock_get.return_value = response
+
+        with self.assertRaisesRegex(ValueError, "Tiingo no devolvió datos"):
+            pipeline.tiingo_prices("AAPL")
+
+        response.raise_for_status.assert_called_once()
+
+    @patch("src.pipeline.requests.get")
+    def test_tiingo_prices_propagates_http_error(self, mock_get):
+        response = MagicMock()
+        response.raise_for_status.side_effect = requests.HTTPError("401 Client Error")
+        mock_get.return_value = response
+
+        with self.assertRaises(requests.HTTPError):
+            pipeline.tiingo_prices("AAPL")
+
+        response.json.assert_not_called()
+        
 if __name__ == "__main__":
     unittest.main()
