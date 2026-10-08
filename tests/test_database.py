@@ -8,6 +8,7 @@ import sqlite3
 import unittest
 
 from src.pipeline import initialize_db, save_price, upsert_instrument
+from src.pipeline import get_active_tickers
 
 import csv
 import tempfile
@@ -130,6 +131,34 @@ class MarketDatabaseTests(unittest.TestCase):
 
         self.assertEqual(result, (1, 101.0, 1100))
 
+    def test_get_active_tickers_returns_only_active_instruments(self):
+        upsert_instrument(self.conn, "AAPL")
+        upsert_instrument(self.conn, "MSFT")
+        upsert_instrument(self.conn, "OLD")
+
+        self.conn.execute(
+            "UPDATE instruments SET is_active = 0 WHERE ticker = ?",
+            ("OLD",),
+        )
+        self.conn.commit()
+
+        tickers = get_active_tickers(self.conn)
+
+        self.assertEqual(tickers, ["AAPL", "MSFT"])
+
+    def test_get_active_tickers_returns_empty_list_without_active_instruments(self):
+        self.conn.execute(
+            """
+            UPDATE instruments
+            SET is_active = 0
+            """
+        )
+        self.conn.commit()
+
+        tickers = get_active_tickers(self.conn)
+
+        self.assertEqual(tickers, [])
+        
 class TiingoClientTests(unittest.TestCase):
     def setUp(self):
         self.original_token = pipeline.TOKEN

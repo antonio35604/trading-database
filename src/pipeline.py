@@ -268,57 +268,108 @@ def export_current(conn: sqlite3.Connection) -> None:
     history_df = pd.read_sql_query(history_query, conn)
     history_df.to_csv(DATA_DIR / "market_history.csv", index=False)
 
+def get_active_tickers(conn: sqlite3.Connection) -> list[str]:
+    rows = conn.execute(
+        """
+        SELECT ticker
+        FROM instruments
+        WHERE is_active = 1
+        ORDER BY ticker
+        """
+    ).fetchall()
+
+    return [row[0] for row in rows]
+
 def run() -> None:
-    if not TICKERS:
-        raise RuntimeError("Define TICKERS en .env")
-
     conn = connect()
-    initialize_db(conn)
 
-    for ticker in TICKERS:
-        upsert_instrument(conn, ticker)
+    try:
+        initialize_db(conn)
 
-        metadata = {}
-        try:
-            metadata = fetch_yfinance_metadata(ticker)
-            save_metadata(conn, ticker, metadata)
-        except Exception as exc:
-            conn.execute("""
-                INSERT INTO data_quality_log
-                (run_type, ticker, source, run_time, status, message)
-                VALUES (?, ?, ?, ?, ?, ?)
-            """, ("metadata", ticker, "yfinance", utc_now(), "error", str(exc)))
+        tickers = get_active_tickers(conn)
 
-        try:
-            rows = tiingo_prices(ticker)
-            for row in rows:
-                save_price(conn, ticker, row)
+        if not tickers:
+            print("No hay tickers activos en SQLite.")
+            return
 
-            latest_trade_date = rows[-1]["date"][:10]
-            update_market_cap(
-                conn,
-                ticker,
-                latest_trade_date,
-                metadata.get("market_cap"),
-            )
+        print(f"Procesando {len(tickers)} tickers activos...")
 
-            validation = validate_with_yfinance(ticker, rows[-1])
-            conn.execute("""
-                INSERT INTO data_quality_log
-                (run_type, ticker, source, run_time, status, message)
-                VALUES (?, ?, ?, ?, ?, ?)
-            """, ("daily", ticker, "tiingo/yfinance", utc_now(), "ok", validation))
-        except Exception as exc:
-            conn.execute("""
-                INSERT INTO data_quality_log
-                (run_type, ticker, source, run_time, status, message)
-                VALUES (?, ?, ?, ?, ?, ?)
-            """, ("daily", ticker, "tiingo", utc_now(), "error", str(exc)))
+        for ticker in tickers:
+            try:
+                upsert_instrument(conn, ticker)
 
-    conn.commit()
-    export_current(conn)
-    conn.close()
+                metadata = fetch_yfinance_metadata(ticker)
+                save_metadata(conn, ticker, metadata)
 
+                rows = tiingo_prices(ticker)
+
+                for row in rows:
+                    save_price(conn, ticker, row)
+
+                latest_row = rows[-1]
+                validation_status = validate_with_yfinance(
+                    ticker,
+                    latest_row,
+                )
+
+                conn.execute(
+                    """
+                    INSERT INTO data_quality_log (
+                        run_type,
+                        ticker,
+                        source,
+                        run_time,
+                        status,
+                        message
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        "daily_update",
+                        ticker,
+                        "tiingo+yfinance",
+                        utc_now(),
+                        validation_status,
+                        "Actualización completada",
+                    ),
+                )
+                conn.commit()
+
+                print(f"{ticker}: OK ({validation_status})")
+
+            except Exception as exc:
+                conn.rollback()
+
+                conn.execute(
+                    """
+                    INSERT INTO data_quality_log (
+                        run_type,
+                        ticker,
+                        source,
+                        run_time,
+                        status,
+                        message
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        "daily_update",
+                        ticker,
+                        "tiingo+yfinance",
+                        utc_now(),
+                        "error",
+                        str(exc),
+                    ),
+                )
+                conn.commit()
+
+                print(f"{ticker}: ERROR — {exc}")
+
+        export_current(conn)
+        print("Exportación CSV completada.")
+
+    finally:
+        conn.close()
 
 if __name__ == "__main__":
     run()
