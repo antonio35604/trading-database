@@ -10,9 +10,12 @@ def run_daily_update():
     sync_result = run_sync()
 
     if sync_result.get("updated"):
+        count = sync_result.get("count", 1)
+        date_str = sync_result.get("date", "")
+        symbols = sync_result.get("symbols")
+        sym_info = f" [{', '.join(symbols)}]" if symbols else f" ({sync_result.get('symbol', '')})"
         print(
-            "Actualización completada: "
-            f"{sync_result['symbol']} — {sync_result['date']}"
+            f"Actualización completada: {count} instrumentos sincronizados — {date_str}{sym_info}"
         )
     else:
         print(
