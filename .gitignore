@@ -11,3 +11,5 @@ data/*.csv
 
 .vscode/*
 !.vscode/settings.json
+
+logs/

@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import os
 import sqlite3
-from datetime import datetime, timezone
+import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pandas as pd
 import requests
 from dotenv import load_dotenv
-from datetime import datetime, timedelta, timezone
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
+from src.yahoo_prices import fetch_yahoo_daily, extract_ticker_rows
 
 BASE_DIR = Path(__file__).resolve().parents[1]
 DATA_DIR = BASE_DIR / "data"
@@ -20,6 +23,38 @@ TOKEN = os.getenv("TIINGO_API_TOKEN", "").strip()
 TICKERS = [x.strip().upper() for x in os.getenv("TICKERS", "").split(",") if x.strip()]
 VALIDATE = os.getenv("VALIDATE_WITH_YFINANCE", "true").lower() == "true"
 
+TIINGO_DELAY_SECONDS = float(
+    os.getenv("TIINGO_DELAY_SECONDS", "1.5")
+)
+
+TIINGO_RETRIES = int(
+    os.getenv("TIINGO_RETRIES", "3")
+)
+
+
+def create_tiingo_session() -> requests.Session:
+    retry_config = Retry(
+        total=TIINGO_RETRIES,
+        connect=TIINGO_RETRIES,
+        read=TIINGO_RETRIES,
+        status=TIINGO_RETRIES,
+        backoff_factor=2,
+        status_forcelist=[429, 500, 502, 503, 504],
+        allowed_methods=["GET"],
+        respect_retry_after_header=True,
+        raise_on_status=False,
+    )
+
+    adapter = HTTPAdapter(max_retries=retry_config)
+
+    session = requests.Session()
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+
+    return session
+
+
+TIINGO_SESSION = create_tiingo_session()
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -72,6 +107,19 @@ def initialize_db(conn: sqlite3.Connection) -> None:
         run_time TEXT NOT NULL,
         status TEXT NOT NULL,
         message TEXT
+    );
+    
+    CREATE TABLE IF NOT EXISTS analyst_price_targets (
+    ticker TEXT PRIMARY KEY,
+    target_mean REAL,
+    target_high REAL,
+    target_low REAL,
+    target_median REAL,
+    analysts INTEGER,
+    recommendation TEXT,
+    recommendation_mean REAL,
+    source TEXT NOT NULL DEFAULT 'yfinance',
+    updated_at TEXT NOT NULL
     );
     """)
     conn.commit()
@@ -129,22 +177,45 @@ def tiingo_prices(ticker: str) -> list[dict]:
         raise RuntimeError("Falta TIINGO_API_TOKEN en .env")
 
     url = f"https://api.tiingo.com/tiingo/daily/{ticker}/prices"
-    start_date = (datetime.now(timezone.utc) - timedelta(days=10)).strftime("%Y-%m-%d")
-    response = requests.get(
-        url,
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Token {TOKEN}",
-        },
-        params={"resampleFreq": "daily", "startDate": start_date},
-        timeout=30,
-    )
-    response.raise_for_status()
+    start_date = (
+        datetime.now(timezone.utc) - timedelta(days=10)
+    ).strftime("%Y-%m-%d")
+
+    try:
+        response = TIINGO_SESSION.get(
+            url,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Token {TOKEN}",
+            },
+            params={
+                "resampleFreq": "daily",
+                "startDate": start_date,
+            },
+            timeout=30,
+        )
+
+        response.raise_for_status()
+
+    except requests.HTTPError as exc:
+        if response.status_code == 429:
+            retry_after = response.headers.get("Retry-After")
+            message = (
+                f"Tiingo mantiene el límite para {ticker}. "
+                f"Retry-After={retry_after or 'no indicado'}"
+            )
+            raise RuntimeError(message) from exc
+
+        raise
+
     rows = response.json()
+
     if not rows:
         raise ValueError("Tiingo no devolvió datos")
-    return rows[-2:]
 
+    time.sleep(TIINGO_DELAY_SECONDS)
+
+    return rows[-2:]
 
 def previous_close(conn: sqlite3.Connection, ticker: str, trade_date: str):
     row = conn.execute("""
@@ -186,21 +257,42 @@ def save_price(conn: sqlite3.Connection, ticker: str, row: dict) -> None:
     ))
 
 
-def validate_with_yfinance(ticker: str, tiingo_row: dict) -> str:
+def validate_with_yfinance(
+    ticker: str,
+    price_row: dict,
+    source: str = "tiingo",
+) -> str:
+    if source != "tiingo":
+        return "fuente principal yfinance; validación cruzada no aplicable"
+
     if not VALIDATE:
         return "validación desactivada"
+
     try:
         import yfinance as yf
-        data = yf.download(ticker, period="5d", interval="1d", auto_adjust=False, progress=False)
+
+        data = yf.download(
+            ticker,
+            period="5d",
+            interval="1d",
+            auto_adjust=False,
+            progress=False,
+        )
+
         if data.empty:
             return "sin datos yfinance"
+
         latest = float(data["Close"].iloc[-1].squeeze())
-        tiingo_close = float(tiingo_row["close"])
-        difference_pct = abs(latest - tiingo_close) / tiingo_close * 100
+        source_close = float(price_row["close"])
+
+        difference_pct = (
+            abs(latest - source_close) / source_close * 100
+        )
+
         return f"ok; diferencia cierre={difference_pct:.4f}%"
+
     except Exception as exc:
         return f"error validación: {exc}"
-
 
 def export_current(conn: sqlite3.Connection) -> None:
     current_query = """
@@ -294,6 +386,13 @@ def run() -> None:
 
         print(f"Procesando {len(tickers)} tickers activos...")
 
+        try:
+            print("Descargando datos por lotes desde Yahoo Finance...")
+            yahoo_data = fetch_yahoo_daily(tickers)
+        except Exception as exc:
+            print(f"Yahoo Finance falló: {exc}")
+            yahoo_data = None
+
         for ticker in tickers:
             try:
                 upsert_instrument(conn, ticker)
@@ -301,7 +400,20 @@ def run() -> None:
                 metadata = fetch_yfinance_metadata(ticker)
                 save_metadata(conn, ticker, metadata)
 
-                rows = tiingo_prices(ticker)
+                rows = []
+
+                if yahoo_data is not None:
+                    rows = extract_ticker_rows(yahoo_data, ticker)
+
+                if rows:
+                    source = "yfinance"
+                else:
+                    print(f"{ticker}: usando respaldo Tiingo...")
+                    rows = tiingo_prices(ticker)
+                    source = "tiingo"
+
+                if not rows:
+                    raise ValueError("No se obtuvieron precios")
 
                 for row in rows:
                     save_price(conn, ticker, row)
@@ -315,19 +427,15 @@ def run() -> None:
                 conn.execute(
                     """
                     INSERT INTO data_quality_log (
-                        run_type,
-                        ticker,
-                        source,
-                        run_time,
-                        status,
-                        message
+                        run_type, ticker, source, run_time,
+                        status, message
                     )
                     VALUES (?, ?, ?, ?, ?, ?)
                     """,
                     (
                         "daily_update",
                         ticker,
-                        "tiingo+yfinance",
+                        source,
                         utc_now(),
                         validation_status,
                         "Actualización completada",
@@ -343,19 +451,15 @@ def run() -> None:
                 conn.execute(
                     """
                     INSERT INTO data_quality_log (
-                        run_type,
-                        ticker,
-                        source,
-                        run_time,
-                        status,
-                        message
+                        run_type, ticker, source, run_time,
+                        status, message
                     )
                     VALUES (?, ?, ?, ?, ?, ?)
                     """,
                     (
                         "daily_update",
                         ticker,
-                        "tiingo+yfinance",
+                        "yfinance+tiingo",
                         utc_now(),
                         "error",
                         str(exc),
@@ -364,6 +468,9 @@ def run() -> None:
                 conn.commit()
 
                 print(f"{ticker}: ERROR — {exc}")
+
+            finally:
+                time.sleep(TIINGO_DELAY_SECONDS)
 
         export_current(conn)
         print("Exportación CSV completada.")
