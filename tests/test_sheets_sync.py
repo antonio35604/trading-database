@@ -12,11 +12,22 @@ from src.sheets_sync import (
 
 
 class SheetsSyncTests(unittest.TestCase):
-    def test_dashboard_headers_include_new_columns(self):
-        self.assertEqual(DASHBOARD_HEADERS[3], "Industria")
-        self.assertEqual(DASHBOARD_HEADERS[13], "Precio objetivo ($)")
-        self.assertEqual(DASHBOARD_HEADERS[14], "Potencial (%)")
-        self.assertEqual(len(DASHBOARD_HEADERS), 15)
+    def test_dashboard_headers_match_requested_order(self):
+        expected = [
+            "Ticker",
+            "Nombre",
+            "Industria",
+            "Precio objetivo ($)",
+            "Potencial (%)",
+            "Cierre ($)",
+            "Var. ($)",
+            "Var. (%)",
+            "Cap. Mercado",
+            "Volumen",
+            "Fecha",
+        ]
+        self.assertEqual(DASHBOARD_HEADERS, expected)
+        self.assertEqual(len(DASHBOARD_HEADERS), 11)
 
     def test_build_dashboard_row(self):
         row = {
@@ -52,53 +63,48 @@ class SheetsSyncTests(unittest.TestCase):
         row = {
             "ticker": "AAPL",
             "name": "Apple Inc.",
-            "sector": "Technology",
             "industry": "Consumer Electronics",
             "trade_date": "2026-10-02",
             "close": 333.69,
             "daily_change": 3.37,
             "daily_change_pct": 1.02,
             "volume": 33278552,
-            "open": 333.26,
-            "high": 334.54,
-            "low": 330.61,
             "market_cap": 4869931925504.0,
             "target_mean": 400.0,
+            "upside_pct": 0.1987480554,
         }
         formatted = build_full_dashboard_row(row)
-        self.assertEqual(formatted[0], "AAPL")
-        self.assertEqual(formatted[1], "Apple Inc.")
-        self.assertEqual(formatted[2], "Technology")
-        self.assertEqual(formatted[3], "Consumer Electronics")
-        self.assertEqual(formatted[4], "2026-10-02")
-        self.assertEqual(formatted[5], 333.69)
-        self.assertEqual(formatted[6], 3.37)
-        self.assertEqual(formatted[7], "+1.02%")
-        self.assertEqual(formatted[8], "33,278,552")
-        self.assertEqual(formatted[12], "$4.87T")
-        self.assertEqual(formatted[13], 400.0)
-        self.assertEqual(formatted[14], "+19.87%")
+        self.assertEqual(formatted, [
+            "AAPL",
+            "Apple Inc.",
+            "Consumer Electronics",
+            400.0,
+            "+19.87%",
+            333.69,
+            3.37,
+            "+1.02%",
+            "$4.87T",
+            "33,278,552",
+            "2026-10-02",
+        ])
 
     def test_build_full_dashboard_row_without_target(self):
         row = {
             "ticker": "MSFT",
             "name": "Microsoft Corporation",
-            "sector": "Technology",
             "industry": "Software",
             "trade_date": "2026-10-02",
             "close": 400.0,
             "daily_change": 2.0,
             "daily_change_pct": 0.5,
             "volume": 1000000,
-            "open": 398.0,
-            "high": 401.0,
-            "low": 397.0,
             "market_cap": 3000000000000.0,
             "target_mean": None,
+            "upside_pct": None,
         }
         formatted = build_full_dashboard_row(row)
-        self.assertEqual(formatted[13], "-")
-        self.assertEqual(formatted[14], "-")
+        self.assertEqual(formatted[3], "-")
+        self.assertEqual(formatted[4], "-")
 
     def test_sync_dashboard_table_writes_headers_and_rows(self):
         service = MagicMock()
@@ -106,18 +112,15 @@ class SheetsSyncTests(unittest.TestCase):
             {
                 "ticker": "AAPL",
                 "name": "Apple Inc.",
-                "sector": "Technology",
                 "industry": "Consumer Electronics",
                 "trade_date": "2026-10-02",
                 "close": 333.69,
                 "daily_change": 3.37,
                 "daily_change_pct": 1.02,
                 "volume": 33278552,
-                "open": 333.26,
-                "high": 334.54,
-                "low": 330.61,
                 "market_cap": 4869931925504.0,
                 "target_mean": 400.0,
+                "upside_pct": 0.1987480554,
             }
         ]
         res = sync_dashboard_table(
@@ -131,7 +134,7 @@ class SheetsSyncTests(unittest.TestCase):
         self.assertEqual(res["symbols"], ["AAPL"])
         service.spreadsheets().values().clear.assert_called_once_with(
             spreadsheetId="test-id",
-            range="Dashboard!A:O",
+            range="Dashboard!A:K",
         )
         service.spreadsheets().values().update.assert_called_once()
 

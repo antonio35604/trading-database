@@ -22,19 +22,15 @@ CREDENTIALS_PATH = ROOT_DIR / "credentials.json"
 DASHBOARD_HEADERS = [
     "Ticker",
     "Nombre",
-    "Sector",
     "Industria",
-    "Fecha",
+    "Precio objetivo ($)",
+    "Potencial (%)",
     "Cierre ($)",
     "Var. ($)",
     "Var. (%)",
-    "Volumen",
-    "Apertura ($)",
-    "Máximo ($)",
-    "Mínimo ($)",
     "Cap. Mercado",
-    "Precio objetivo ($)",
-    "Potencial (%)",
+    "Volumen",
+    "Fecha",
 ]
 
 
@@ -108,18 +104,21 @@ def get_all_dashboard_rows(conn: sqlite3.Connection | None = None) -> list[dict]
             SELECT
                 m.ticker,
                 COALESCE(i.name, m.ticker) AS name,
-                COALESCE(i.sector, 'N/A') AS sector,
                 COALESCE(i.industry, 'N/A') AS industry,
                 m.trade_date,
-                m.open,
-                m.high,
-                m.low,
                 m.close,
-                m.volume,
                 m.daily_change,
                 m.daily_change_pct,
                 m.market_cap,
-                a.target_mean
+                m.volume,
+                a.target_mean,
+                CASE
+                    WHEN a.target_mean IS NOT NULL
+                         AND m.close IS NOT NULL
+                         AND m.close != 0
+                    THEN (a.target_mean - m.close) / m.close
+                    ELSE NULL
+                END AS upside_pct
             FROM market_daily AS m
             LEFT JOIN instruments AS i
               ON i.ticker = m.ticker
@@ -133,7 +132,16 @@ def get_all_dashboard_rows(conn: sqlite3.Connection | None = None) -> list[dict]
               ON latest.ticker = m.ticker
              AND latest.max_trade_date = m.trade_date
             WHERE COALESCE(i.is_active, 1) = 1
-            ORDER BY m.ticker ASC;
+            ORDER BY
+                CASE
+                    WHEN a.target_mean IS NULL
+                         OR m.close IS NULL
+                         OR m.close = 0
+                    THEN 1
+                    ELSE 0
+                END ASC,
+                upside_pct DESC,
+                m.ticker ASC;
         """
         rows = conn.execute(query).fetchall()
         return [dict(r) for r in rows]
@@ -156,41 +164,33 @@ def build_dashboard_row(row: dict) -> list:
 
 
 def build_full_dashboard_row(row: dict) -> list:
-    """Genera la fila del dashboard con industria, objetivo y potencial."""
+    """Genera una fila del dashboard ordenada por potencial."""
     close = round(row["close"], 2) if row.get("close") is not None else "-"
     change = round(row["daily_change"], 2) if row.get("daily_change") is not None else "-"
     change_pct = f"{row['daily_change_pct']:+.2f}%" if row.get("daily_change_pct") is not None else "-"
     volume = f"{int(row['volume']):,}" if row.get("volume") is not None else "-"
-    open_p = round(row["open"], 2) if row.get("open") is not None else "-"
-    high_p = round(row["high"], 2) if row.get("high") is not None else "-"
-    low_p = round(row["low"], 2) if row.get("low") is not None else "-"
     mcap = format_market_cap(row.get("market_cap"))
 
     target = row.get("target_mean")
     target_p = round(float(target), 2) if target is not None else "-"
 
-    if target is not None and row.get("close") not in (None, 0):
-        upside = (float(target) - float(row["close"])) / float(row["close"]) * 100
-        upside_p = f"{upside:+.2f}%"
+    if row.get("upside_pct") is not None:
+        upside_p = f"{row['upside_pct'] * 100:+.2f}%"
     else:
         upside_p = "-"
 
     return [
         row["ticker"],
         row.get("name") or row["ticker"],
-        row.get("sector") or "N/A",
         row.get("industry") or "N/A",
-        row["trade_date"],
+        target_p,
+        upside_p,
         close,
         change,
         change_pct,
-        volume,
-        open_p,
-        high_p,
-        low_p,
         mcap,
-        target_p,
-        upside_p,
+        volume,
+        row["trade_date"],
     ]
 
 
@@ -212,7 +212,7 @@ def sync_dashboard_table(
 
     service.spreadsheets().values().clear(
         spreadsheetId=spreadsheet_id,
-        range=f"{tab_name}!A:O",
+        range=f"{tab_name}!A:K",
     ).execute()
 
     service.spreadsheets().values().update(
