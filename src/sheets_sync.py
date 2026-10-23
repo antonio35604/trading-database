@@ -16,7 +16,6 @@ from googleapiclient.discovery import build
 from src.pipeline import connect, initialize_db
 
 load_dotenv(ROOT_DIR / ".env")
-
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 CREDENTIALS_PATH = ROOT_DIR / "credentials.json"
 
@@ -24,6 +23,7 @@ DASHBOARD_HEADERS = [
     "Ticker",
     "Nombre",
     "Sector",
+    "Industria",
     "Fecha",
     "Cierre ($)",
     "Var. ($)",
@@ -33,6 +33,8 @@ DASHBOARD_HEADERS = [
     "Máximo ($)",
     "Mínimo ($)",
     "Cap. Mercado",
+    "Precio objetivo ($)",
+    "Potencial (%)",
 ]
 
 
@@ -41,7 +43,6 @@ def get_sheets_service():
         raise FileNotFoundError(
             "credentials.json no existe. Colócalo en la raíz del proyecto y no lo subas a GitHub."
         )
-
     credentials = Credentials.from_service_account_file(
         str(CREDENTIALS_PATH),
         scopes=SCOPES,
@@ -108,6 +109,7 @@ def get_all_dashboard_rows(conn: sqlite3.Connection | None = None) -> list[dict]
                 m.ticker,
                 COALESCE(i.name, m.ticker) AS name,
                 COALESCE(i.sector, 'N/A') AS sector,
+                COALESCE(i.industry, 'N/A') AS industry,
                 m.trade_date,
                 m.open,
                 m.high,
@@ -116,10 +118,13 @@ def get_all_dashboard_rows(conn: sqlite3.Connection | None = None) -> list[dict]
                 m.volume,
                 m.daily_change,
                 m.daily_change_pct,
-                m.market_cap
+                m.market_cap,
+                a.target_mean
             FROM market_daily AS m
             LEFT JOIN instruments AS i
               ON i.ticker = m.ticker
+            LEFT JOIN analyst_price_targets AS a
+              ON a.ticker = m.ticker
             JOIN (
                 SELECT ticker, MAX(trade_date) AS max_trade_date
                 FROM market_daily
@@ -127,6 +132,7 @@ def get_all_dashboard_rows(conn: sqlite3.Connection | None = None) -> list[dict]
             ) AS latest
               ON latest.ticker = m.ticker
              AND latest.max_trade_date = m.trade_date
+            WHERE COALESCE(i.is_active, 1) = 1
             ORDER BY m.ticker ASC;
         """
         rows = conn.execute(query).fetchall()
@@ -150,7 +156,7 @@ def build_dashboard_row(row: dict) -> list:
 
 
 def build_full_dashboard_row(row: dict) -> list:
-    """Genera la fila formateada para el Dashboard ejecutivo con 12 columnas."""
+    """Genera la fila del dashboard con industria, objetivo y potencial."""
     close = round(row["close"], 2) if row.get("close") is not None else "-"
     change = round(row["daily_change"], 2) if row.get("daily_change") is not None else "-"
     change_pct = f"{row['daily_change_pct']:+.2f}%" if row.get("daily_change_pct") is not None else "-"
@@ -160,10 +166,20 @@ def build_full_dashboard_row(row: dict) -> list:
     low_p = round(row["low"], 2) if row.get("low") is not None else "-"
     mcap = format_market_cap(row.get("market_cap"))
 
+    target = row.get("target_mean")
+    target_p = round(float(target), 2) if target is not None else "-"
+
+    if target is not None and row.get("close") not in (None, 0):
+        upside = (float(target) - float(row["close"])) / float(row["close"]) * 100
+        upside_p = f"{upside:+.2f}%"
+    else:
+        upside_p = "-"
+
     return [
         row["ticker"],
         row.get("name") or row["ticker"],
         row.get("sector") or "N/A",
+        row.get("industry") or "N/A",
         row["trade_date"],
         close,
         change,
@@ -173,6 +189,8 @@ def build_full_dashboard_row(row: dict) -> list:
         high_p,
         low_p,
         mcap,
+        target_p,
+        upside_p,
     ]
 
 
@@ -192,13 +210,11 @@ def sync_dashboard_table(
     for row in rows:
         values.append(build_full_dashboard_row(row))
 
-    # Limpiar posibles filas sobrantes previas
     service.spreadsheets().values().clear(
         spreadsheetId=spreadsheet_id,
-        range=f"{tab_name}!A:L",
+        range=f"{tab_name}!A:O",
     ).execute()
 
-    # Escribir la tabla completa con encabezados
     service.spreadsheets().values().update(
         spreadsheetId=spreadsheet_id,
         range=f"{tab_name}!A1",
