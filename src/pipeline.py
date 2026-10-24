@@ -419,9 +419,18 @@ def run() -> None:
                     save_price(conn, ticker, row)
 
                 latest_row = rows[-1]
+
+                update_market_cap(
+                    conn,
+                    ticker,
+                    latest_row["date"][:10],
+                    metadata.get("market_cap"),
+                )
+
                 validation_status = validate_with_yfinance(
                     ticker,
                     latest_row,
+                    source=source,
                 )
 
                 conn.execute(
