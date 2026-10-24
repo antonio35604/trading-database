@@ -173,9 +173,10 @@ class TiingoClientTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Falta TIINGO_API_TOKEN"):
             pipeline.tiingo_prices("AAPL")
 
-    @patch("src.pipeline.requests.get")
+    @patch("src.pipeline.TIINGO_SESSION.get")
     def test_tiingo_prices_rejects_empty_response(self, mock_get):
         response = MagicMock()
+        response.status_code = 200
         response.json.return_value = []
         mock_get.return_value = response
 
@@ -184,9 +185,10 @@ class TiingoClientTests(unittest.TestCase):
 
         response.raise_for_status.assert_called_once()
 
-    @patch("src.pipeline.requests.get")
+    @patch("src.pipeline.TIINGO_SESSION.get")
     def test_tiingo_prices_propagates_http_error(self, mock_get):
         response = MagicMock()
+        response.status_code = 401
         response.raise_for_status.side_effect = requests.HTTPError("401 Client Error")
         mock_get.return_value = response
 
