@@ -122,6 +122,7 @@ def save_price_target(
         ),
     )
 
+
 def calculate_upside(
     close_price: float | None,
     target_mean: float | None,
@@ -133,6 +134,7 @@ def calculate_upside(
         return None
 
     return (target_mean - close_price) / close_price * 100
+
 
 def run() -> None:
     conn = connect()

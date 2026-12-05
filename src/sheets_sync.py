@@ -24,7 +24,7 @@ DASHBOARD_HEADERS = [
     "Nombre",
     "Industria",
     "Precio objetivo ($)",
-    "Potencial (%)",
+    "Recomendación",
     "Cierre ($)",
     "Var. ($)",
     "Var. (%)",
@@ -56,6 +56,13 @@ def format_market_cap(val: float | None) -> str:
     if val >= 1e6:
         return f"${val / 1e6:.2f}M"
     return f"${val:,.0f}"
+
+
+def format_recommendation(rec: str | None) -> str:
+    if not rec:
+        return "-"
+    cleaned = rec.strip().replace("_", " ").replace("-", " ")
+    return cleaned.title() if cleaned else "-"
 
 
 def get_latest_daily_row(conn: sqlite3.Connection | None = None) -> dict | None:
@@ -112,13 +119,7 @@ def get_all_dashboard_rows(conn: sqlite3.Connection | None = None) -> list[dict]
                 m.market_cap,
                 m.volume,
                 a.target_mean,
-                CASE
-                    WHEN a.target_mean IS NOT NULL
-                         AND m.close IS NOT NULL
-                         AND m.close != 0
-                    THEN (a.target_mean - m.close) / m.close
-                    ELSE NULL
-                END AS upside_pct
+                a.recommendation
             FROM market_daily AS m
             LEFT JOIN instruments AS i
               ON i.ticker = m.ticker
@@ -134,13 +135,11 @@ def get_all_dashboard_rows(conn: sqlite3.Connection | None = None) -> list[dict]
             WHERE COALESCE(i.is_active, 1) = 1
             ORDER BY
                 CASE
-                    WHEN a.target_mean IS NULL
-                         OR m.close IS NULL
-                         OR m.close = 0
+                    WHEN m.market_cap IS NULL OR m.market_cap <= 0
                     THEN 1
                     ELSE 0
                 END ASC,
-                upside_pct DESC,
+                m.market_cap DESC,
                 m.ticker ASC;
         """
         rows = conn.execute(query).fetchall()
@@ -164,7 +163,7 @@ def build_dashboard_row(row: dict) -> list:
 
 
 def build_full_dashboard_row(row: dict) -> list:
-    """Genera una fila del dashboard ordenada por potencial."""
+    """Genera una fila del dashboard ordenada por capitalización de mercado."""
     close = round(row["close"], 2) if row.get("close") is not None else "-"
     change = round(row["daily_change"], 2) if row.get("daily_change") is not None else "-"
     change_pct = f"{row['daily_change_pct']:+.2f}%" if row.get("daily_change_pct") is not None else "-"
@@ -173,18 +172,14 @@ def build_full_dashboard_row(row: dict) -> list:
 
     target = row.get("target_mean")
     target_p = round(float(target), 2) if target is not None else "-"
-
-    if row.get("upside_pct") is not None:
-        upside_p = f"{row['upside_pct'] * 100:+.2f}%"
-    else:
-        upside_p = "-"
+    recommendation = format_recommendation(row.get("recommendation"))
 
     return [
         row["ticker"],
         row.get("name") or row["ticker"],
         row.get("industry") or "N/A",
         target_p,
-        upside_p,
+        recommendation,
         close,
         change,
         change_pct,

@@ -1,3 +1,4 @@
+import sqlite3
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -6,6 +7,7 @@ from src.sheets_sync import (
     build_dashboard_row,
     build_full_dashboard_row,
     format_market_cap,
+    get_all_dashboard_rows,
     sync_dashboard_table,
     sync_latest_daily_row,
 )
@@ -18,7 +20,7 @@ class SheetsSyncTests(unittest.TestCase):
             "Nombre",
             "Industria",
             "Precio objetivo ($)",
-            "Potencial (%)",
+            "Recomendación",
             "Cierre ($)",
             "Var. ($)",
             "Var. (%)",
@@ -71,22 +73,25 @@ class SheetsSyncTests(unittest.TestCase):
             "volume": 33278552,
             "market_cap": 4869931925504.0,
             "target_mean": 400.0,
-            "upside_pct": 0.1987480554,
+            "recommendation": "strong_buy",
         }
         formatted = build_full_dashboard_row(row)
-        self.assertEqual(formatted, [
-            "AAPL",
-            "Apple Inc.",
-            "Consumer Electronics",
-            400.0,
-            "+19.87%",
-            333.69,
-            3.37,
-            "+1.02%",
-            "$4.87T",
-            "33,278,552",
-            "2026-10-02",
-        ])
+        self.assertEqual(
+            formatted,
+            [
+                "AAPL",
+                "Apple Inc.",
+                "Consumer Electronics",
+                400.0,
+                "Strong Buy",
+                333.69,
+                3.37,
+                "+1.02%",
+                "$4.87T",
+                "33,278,552",
+                "2026-10-02",
+            ],
+        )
 
     def test_build_full_dashboard_row_without_target(self):
         row = {
@@ -100,11 +105,76 @@ class SheetsSyncTests(unittest.TestCase):
             "volume": 1000000,
             "market_cap": 3000000000000.0,
             "target_mean": None,
-            "upside_pct": None,
+            "recommendation": None,
         }
         formatted = build_full_dashboard_row(row)
         self.assertEqual(formatted[3], "-")
         self.assertEqual(formatted[4], "-")
+
+    def test_get_all_dashboard_rows_orders_by_market_cap_desc(self):
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.executescript(
+            """
+            CREATE TABLE instruments (
+                ticker TEXT PRIMARY KEY,
+                name TEXT,
+                exchange TEXT,
+                sector TEXT,
+                industry TEXT,
+                asset_type TEXT NOT NULL DEFAULT 'stock',
+                currency TEXT DEFAULT 'USD',
+                is_active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE market_daily (
+                ticker TEXT NOT NULL,
+                trade_date TEXT NOT NULL,
+                open REAL,
+                high REAL,
+                low REAL,
+                close REAL,
+                adj_close REAL,
+                volume INTEGER,
+                daily_change REAL,
+                daily_change_pct REAL,
+                market_cap REAL,
+                source TEXT NOT NULL,
+                downloaded_at TEXT NOT NULL,
+                PRIMARY KEY (ticker, trade_date)
+            );
+            CREATE TABLE analyst_price_targets (
+                ticker TEXT PRIMARY KEY,
+                target_mean REAL,
+                target_high REAL,
+                target_low REAL,
+                target_median REAL,
+                analysts INTEGER,
+                recommendation TEXT,
+                recommendation_mean REAL,
+                source TEXT NOT NULL DEFAULT 'yfinance',
+                updated_at TEXT NOT NULL
+            );
+            INSERT INTO instruments VALUES ('SMALL', 'Small Co', 'NASDAQ', 'Tech', 'Software', 'stock', 'USD', 1, '2026-01-01', '2026-01-01');
+            INSERT INTO instruments VALUES ('BIG', 'Big Co', 'NASDAQ', 'Tech', 'Hardware', 'stock', 'USD', 1, '2026-01-01', '2026-01-01');
+            INSERT INTO instruments VALUES ('NOCAP', 'No Cap Co', 'NYSE', 'Energy', 'Oil', 'stock', 'USD', 1, '2026-01-01', '2026-01-01');
+
+            INSERT INTO market_daily VALUES ('SMALL', '2026-10-02', 50, 52, 49, 51, 51, 100000, 1, 2.0, 5e9, 'yfinance', '2026-10-02');
+            INSERT INTO market_daily VALUES ('BIG', '2026-10-02', 200, 210, 199, 205, 205, 5000000, 5, 2.5, 2e12, 'yfinance', '2026-10-02');
+            INSERT INTO market_daily VALUES ('NOCAP', '2026-10-02', 10, 11, 9, 10, 10, 50000, 0, 0.0, NULL, 'yfinance', '2026-10-02');
+
+            INSERT INTO analyst_price_targets VALUES ('BIG', 250.0, 280.0, 220.0, 250.0, 30, 'buy', 1.8, 'yfinance', '2026-10-02');
+            INSERT INTO analyst_price_targets VALUES ('SMALL', 60.0, 70.0, 55.0, 60.0, 10, 'hold', 2.8, 'yfinance', '2026-10-02');
+            """
+        )
+        try:
+            rows = get_all_dashboard_rows(conn)
+            self.assertEqual([r["ticker"] for r in rows], ["BIG", "SMALL", "NOCAP"])
+            self.assertEqual(rows[0]["recommendation"], "buy")
+            self.assertIsNone(rows[2]["recommendation"])
+        finally:
+            conn.close()
 
     def test_sync_dashboard_table_writes_headers_and_rows(self):
         service = MagicMock()
@@ -120,7 +190,7 @@ class SheetsSyncTests(unittest.TestCase):
                 "volume": 33278552,
                 "market_cap": 4869931925504.0,
                 "target_mean": 400.0,
-                "upside_pct": 0.1987480554,
+                "recommendation": "buy",
             }
         ]
         res = sync_dashboard_table(
