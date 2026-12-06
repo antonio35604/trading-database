@@ -14,3 +14,5 @@ data/private/
 !.vscode/settings.json
 
 logs/
+
+*.pdf
