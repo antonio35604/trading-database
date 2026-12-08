@@ -1,4 +1,4 @@
-$ProjectDir = "C:\Users\jagar\OneDrive\Escritorio\trading_database"
+$ProjectDir = "C:\trading_database"
 $Python = "$ProjectDir\.venv\Scripts\python.exe"
 $LogDir = "$ProjectDir\logs"
 $LogFile = "$LogDir\daily_update_$(Get-Date -Format 'yyyyMMdd').log"
