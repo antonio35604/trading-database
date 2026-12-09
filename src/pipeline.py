@@ -11,7 +11,9 @@ import requests
 from dotenv import load_dotenv
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
-from src.yahoo_prices import fetch_yahoo_daily, extract_ticker_rows
+
+from src.yahoo_prices import extract_ticker_rows, fetch_yahoo_daily
+
 
 BASE_DIR = Path(__file__).resolve().parents[1]
 DATA_DIR = BASE_DIR / "data"
@@ -23,13 +25,8 @@ TOKEN = os.getenv("TIINGO_API_TOKEN", "").strip()
 TICKERS = [x.strip().upper() for x in os.getenv("TICKERS", "").split(",") if x.strip()]
 VALIDATE = os.getenv("VALIDATE_WITH_YFINANCE", "true").lower() == "true"
 
-TIINGO_DELAY_SECONDS = float(
-    os.getenv("TIINGO_DELAY_SECONDS", "1.5")
-)
-
-TIINGO_RETRIES = int(
-    os.getenv("TIINGO_RETRIES", "3")
-)
+TIINGO_DELAY_SECONDS = float(os.getenv("TIINGO_DELAY_SECONDS", "1.5"))
+TIINGO_RETRIES = int(os.getenv("TIINGO_RETRIES", "3"))
 
 
 def create_tiingo_session() -> requests.Session:
@@ -56,6 +53,7 @@ def create_tiingo_session() -> requests.Session:
 
 TIINGO_SESSION = create_tiingo_session()
 
+
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -67,76 +65,82 @@ def connect() -> sqlite3.Connection:
 
 
 def initialize_db(conn: sqlite3.Connection) -> None:
-    conn.executescript("""
-    CREATE TABLE IF NOT EXISTS instruments (
-        ticker TEXT PRIMARY KEY,
-        name TEXT,
-        exchange TEXT,
-        sector TEXT,
-        industry TEXT,
-        asset_type TEXT NOT NULL DEFAULT 'stock',
-        currency TEXT DEFAULT 'USD',
-        is_active INTEGER NOT NULL DEFAULT 1,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-    );
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS instruments (
+            ticker TEXT PRIMARY KEY,
+            name TEXT,
+            exchange TEXT,
+            sector TEXT,
+            industry TEXT,
+            asset_type TEXT NOT NULL DEFAULT 'stock',
+            currency TEXT DEFAULT 'USD',
+            is_active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
 
-    CREATE TABLE IF NOT EXISTS market_daily (
-        ticker TEXT NOT NULL,
-        trade_date TEXT NOT NULL,
-        open REAL,
-        high REAL,
-        low REAL,
-        close REAL,
-        adj_close REAL,
-        volume INTEGER,
-        daily_change REAL,
-        daily_change_pct REAL,
-        market_cap REAL,
-        source TEXT NOT NULL,
-        downloaded_at TEXT NOT NULL,
-        PRIMARY KEY (ticker, trade_date),
-        FOREIGN KEY (ticker) REFERENCES instruments(ticker)
-    );
+        CREATE TABLE IF NOT EXISTS market_daily (
+            ticker TEXT NOT NULL,
+            trade_date TEXT NOT NULL,
+            open REAL,
+            high REAL,
+            low REAL,
+            close REAL,
+            adj_close REAL,
+            volume INTEGER,
+            daily_change REAL,
+            daily_change_pct REAL,
+            market_cap REAL,
+            source TEXT NOT NULL,
+            downloaded_at TEXT NOT NULL,
+            PRIMARY KEY (ticker, trade_date),
+            FOREIGN KEY (ticker) REFERENCES instruments(ticker)
+        );
 
-    CREATE TABLE IF NOT EXISTS data_quality_log (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        run_type TEXT NOT NULL,
-        ticker TEXT,
-        source TEXT,
-        run_time TEXT NOT NULL,
-        status TEXT NOT NULL,
-        message TEXT
-    );
-    
-    CREATE TABLE IF NOT EXISTS analyst_price_targets (
-    ticker TEXT PRIMARY KEY,
-    target_mean REAL,
-    target_high REAL,
-    target_low REAL,
-    target_median REAL,
-    analysts INTEGER,
-    recommendation TEXT,
-    recommendation_mean REAL,
-    source TEXT NOT NULL DEFAULT 'yfinance',
-    updated_at TEXT NOT NULL
-    );
-    """)
+        CREATE TABLE IF NOT EXISTS data_quality_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_type TEXT NOT NULL,
+            ticker TEXT,
+            source TEXT,
+            run_time TEXT NOT NULL,
+            status TEXT NOT NULL,
+            message TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS analyst_price_targets (
+            ticker TEXT PRIMARY KEY,
+            target_mean REAL,
+            target_high REAL,
+            target_low REAL,
+            target_median REAL,
+            analysts INTEGER,
+            recommendation TEXT,
+            recommendation_mean REAL,
+            source TEXT NOT NULL DEFAULT 'yfinance',
+            updated_at TEXT NOT NULL
+        );
+        """
+    )
     conn.commit()
 
 
 def upsert_instrument(conn: sqlite3.Connection, ticker: str) -> None:
     now = utc_now()
-    conn.execute("""
+    conn.execute(
+        """
         INSERT INTO instruments (ticker, created_at, updated_at)
         VALUES (?, ?, ?)
-        ON CONFLICT(ticker) DO UPDATE SET updated_at=excluded.updated_at
-    """, (ticker, now, now))
+        ON CONFLICT(ticker) DO UPDATE SET updated_at = excluded.updated_at
+        """,
+        (ticker, now, now),
+    )
+
 
 def fetch_yfinance_metadata(ticker: str) -> dict:
     import yfinance as yf
 
-    info = yf.Ticker(ticker).info
+    info = yf.Ticker(ticker).info or {}
     return {
         "name": info.get("longName") or info.get("shortName"),
         "exchange": info.get("exchange"),
@@ -149,37 +153,50 @@ def fetch_yfinance_metadata(ticker: str) -> dict:
 
 def save_metadata(conn: sqlite3.Connection, ticker: str, metadata: dict) -> None:
     now = utc_now()
-    conn.execute("""
+    conn.execute(
+        """
         UPDATE instruments
-        SET name = ?, exchange = ?, sector = ?, industry = ?,
-            currency = ?, updated_at = ?
+        SET name = COALESCE(?, name),
+            exchange = COALESCE(?, exchange),
+            sector = COALESCE(?, sector),
+            industry = COALESCE(?, industry),
+            currency = COALESCE(?, currency, 'USD'),
+            updated_at = ?
         WHERE ticker = ?
-    """, (
-        metadata.get("name"),
-        metadata.get("exchange"),
-        metadata.get("sector"),
-        metadata.get("industry"),
-        metadata.get("currency") or "USD",
-        now,
-        ticker,
-    ))
+        """,
+        (
+            metadata.get("name"),
+            metadata.get("exchange"),
+            metadata.get("sector"),
+            metadata.get("industry"),
+            metadata.get("currency"),
+            now,
+            ticker,
+        ),
+    )
 
 
-def update_market_cap(conn: sqlite3.Connection, ticker: str, trade_date: str, market_cap):
-    conn.execute("""
+def update_market_cap(
+    conn: sqlite3.Connection, ticker: str, trade_date: str, market_cap
+) -> None:
+    if market_cap is None:
+        return
+    conn.execute(
+        """
         UPDATE market_daily
         SET market_cap = ?
         WHERE ticker = ? AND trade_date = ?
-    """, (market_cap, ticker, trade_date))
+        """,
+        (market_cap, ticker, trade_date),
+    )
+
 
 def tiingo_prices(ticker: str) -> list[dict]:
     if not TOKEN:
         raise RuntimeError("Falta TIINGO_API_TOKEN en .env")
 
     url = f"https://api.tiingo.com/tiingo/daily/{ticker}/prices"
-    start_date = (
-        datetime.now(timezone.utc) - timedelta(days=10)
-    ).strftime("%Y-%m-%d")
+    start_date = (datetime.now(timezone.utc) - timedelta(days=10)).strftime("%Y-%m-%d")
 
     try:
         response = TIINGO_SESSION.get(
@@ -194,9 +211,7 @@ def tiingo_prices(ticker: str) -> list[dict]:
             },
             timeout=30,
         )
-
         response.raise_for_status()
-
     except requests.HTTPError as exc:
         if response.status_code == 429:
             retry_after = response.headers.get("Retry-After")
@@ -205,56 +220,77 @@ def tiingo_prices(ticker: str) -> list[dict]:
                 f"Retry-After={retry_after or 'no indicado'}"
             )
             raise RuntimeError(message) from exc
-
         raise
 
     rows = response.json()
-
     if not rows:
         raise ValueError("Tiingo no devolvió datos")
 
     time.sleep(TIINGO_DELAY_SECONDS)
-
     return rows[-2:]
 
+
 def previous_close(conn: sqlite3.Connection, ticker: str, trade_date: str):
-    row = conn.execute("""
+    row = conn.execute(
+        """
         SELECT close FROM market_daily
         WHERE ticker = ? AND trade_date < ?
         ORDER BY trade_date DESC LIMIT 1
-    """, (ticker, trade_date)).fetchone()
+        """,
+        (ticker, trade_date),
+    ).fetchone()
     return row[0] if row else None
 
 
-def save_price(conn: sqlite3.Connection, ticker: str, row: dict) -> None:
-    trade_date = row["date"][:10]
+def save_price(
+    conn: sqlite3.Connection, ticker: str, row: dict, source: str = "tiingo"
+) -> None:
+    trade_date = str(row["date"])[:10]
     close = row.get("close")
     previous = previous_close(conn, ticker, trade_date)
-    change = close - previous if close is not None and previous is not None else None
-    change_pct = change / previous * 100 if change is not None and previous else None
 
-    conn.execute("""
+    if close is not None and previous is not None:
+        change = float(close) - float(previous)
+        change_pct = (change / float(previous) * 100.0) if float(previous) != 0 else None
+    else:
+        change = None
+        change_pct = None
+
+    conn.execute(
+        """
         INSERT INTO market_daily (
             ticker, trade_date, open, high, low, close, adj_close, volume,
             daily_change, daily_change_pct, market_cap, source, downloaded_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(ticker, trade_date) DO UPDATE SET
-            open=excluded.open,
-            high=excluded.high,
-            low=excluded.low,
-            close=excluded.close,
-            adj_close=excluded.adj_close,
-            volume=excluded.volume,
-            daily_change=excluded.daily_change,
-            daily_change_pct=excluded.daily_change_pct,
-            market_cap=excluded.market_cap,
-            source=excluded.source,
-            downloaded_at=excluded.downloaded_at
-    """, (
-        ticker, trade_date, row.get("open"), row.get("high"), row.get("low"),
-        close, row.get("adjClose"), row.get("volume"), change, change_pct,
-        None, "tiingo", utc_now()
-    ))
+            open = excluded.open,
+            high = excluded.high,
+            low = excluded.low,
+            close = excluded.close,
+            adj_close = excluded.adj_close,
+            volume = excluded.volume,
+            daily_change = excluded.daily_change,
+            daily_change_pct = excluded.daily_change_pct,
+            market_cap = COALESCE(excluded.market_cap, market_daily.market_cap),
+            source = excluded.source,
+            downloaded_at = excluded.downloaded_at
+        """,
+        (
+            ticker,
+            trade_date,
+            row.get("open"),
+            row.get("high"),
+            row.get("low"),
+            close,
+            row.get("adjClose"),
+            row.get("volume"),
+            change,
+            change_pct,
+            None,
+            source,
+            utc_now(),
+        ),
+    )
 
 
 def validate_with_yfinance(
@@ -284,15 +320,13 @@ def validate_with_yfinance(
 
         latest = float(data["Close"].iloc[-1].squeeze())
         source_close = float(price_row["close"])
-
-        difference_pct = (
-            abs(latest - source_close) / source_close * 100
-        )
+        difference_pct = abs(latest - source_close) / source_close * 100
 
         return f"ok; diferencia cierre={difference_pct:.4f}%"
 
     except Exception as exc:
         return f"error validación: {exc}"
+
 
 def export_current(conn: sqlite3.Connection) -> None:
     current_query = """
@@ -360,6 +394,7 @@ def export_current(conn: sqlite3.Connection) -> None:
     history_df = pd.read_sql_query(history_query, conn)
     history_df.to_csv(DATA_DIR / "market_history.csv", index=False)
 
+
 def get_active_tickers(conn: sqlite3.Connection) -> list[str]:
     rows = conn.execute(
         """
@@ -371,6 +406,7 @@ def get_active_tickers(conn: sqlite3.Connection) -> list[str]:
     ).fetchall()
 
     return [row[0] for row in rows]
+
 
 def run() -> None:
     conn = connect()
@@ -401,7 +437,6 @@ def run() -> None:
                 save_metadata(conn, ticker, metadata)
 
                 rows = []
-
                 if yahoo_data is not None:
                     rows = extract_ticker_rows(yahoo_data, ticker)
 
@@ -416,14 +451,14 @@ def run() -> None:
                     raise ValueError("No se obtuvieron precios")
 
                 for row in rows:
-                    save_price(conn, ticker, row)
+                    save_price(conn, ticker, row, source=source)
 
                 latest_row = rows[-1]
 
                 update_market_cap(
                     conn,
                     ticker,
-                    latest_row["date"][:10],
+                    str(latest_row["date"])[:10],
                     metadata.get("market_cap"),
                 )
 
@@ -478,14 +513,12 @@ def run() -> None:
 
                 print(f"{ticker}: ERROR — {exc}")
 
-            finally:
-                time.sleep(TIINGO_DELAY_SECONDS)
-
         export_current(conn)
         print("Exportación CSV completada.")
 
     finally:
         conn.close()
+
 
 if __name__ == "__main__":
     run()

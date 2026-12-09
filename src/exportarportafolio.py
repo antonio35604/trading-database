@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 import gspread
@@ -18,8 +20,10 @@ load_dotenv(BASE_DIR / ".env")
 SPREADSHEET_ID = os.getenv("GOOGLE_SPREADSHEET_ID")
 TARGET_WORKSHEET = "Posiciones"
 
-NANOS_PER_UNIT = 1_000_000_000.0
-MINOR_PER_UNIT = 100.0
+NANOS_PER_UNIT = Decimal("1000000000")
+MINOR_PER_UNIT = Decimal("100")
+MIN_POSITION_SHARES = Decimal("0.0000001")
+ZERO = Decimal("0")
 
 HEADERS = [
     "Pos.",
@@ -37,13 +41,58 @@ HEADERS = [
     "Actualizado",
 ]
 
+_TIME_RE = re.compile(
+    r"^\s*(\d{1,2}):(\d{2})(?::(\d{2}(?:\.\d+)?))?\s*(a\.?\s*m\.?|p\.?\s*m\.?|am|pm)?",
+    re.IGNORECASE,
+)
+
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _to_decimal(val: object, default: Decimal | None = None) -> Decimal | None:
+    if val is None:
+        return default
+    s = str(val).replace(",", "").strip()
+    if not s:
+        return default
+    try:
+        return Decimal(s)
+    except InvalidOperation:
+        return default
+
+
+def _parse_trade_time_seconds(raw_time: str | None) -> tuple[int, int, str]:
+    raw_clean = (raw_time or "").strip()
+    if not raw_clean:
+        return (1, 86_400, "")
+
+    m = _TIME_RE.match(raw_clean)
+    if not m:
+        return (1, 86_400, raw_clean)
+
+    hour = int(m.group(1))
+    minute = int(m.group(2))
+    sec = int(Decimal(m.group(3))) if m.group(3) else 0
+    meridiem = (m.group(4) or "").lower().replace(".", "").replace(" ", "")
+
+    if meridiem in ("am", "pm"):
+        if hour < 1 or hour > 12:
+            return (1, 86_400, raw_clean)
+        if meridiem == "am":
+            hour = 0 if hour == 12 else hour
+        else:
+            hour = 12 if hour == 12 else hour + 12
+
+    if not (0 <= hour <= 23 and 0 <= minute <= 59 and 0 <= sec <= 59):
+        return (1, 86_400, raw_clean)
+
+    total_seconds = hour * 3600 + minute * 60 + sec
+    return (0, total_seconds, raw_clean)
+
+
 def _fetch_latest_market_data(cursor: sqlite3.Cursor) -> dict[str, dict]:
-    """Obtiene nombre, sector y último precio de cierre desde instruments y market_daily."""
     market_info: dict[str, dict] = {}
 
     cursor.execute("SELECT UPPER(TRIM(ticker)), name, sector FROM instruments;")
@@ -70,22 +119,22 @@ def _fetch_latest_market_data(cursor: sqlite3.Cursor) -> dict[str, dict]:
     )
     for ticker, close in cursor.fetchall():
         if ticker:
+            close_dec = _to_decimal(close)
             entry = market_info.setdefault(
                 ticker, {"name": "", "sector": "", "close": None}
             )
-            entry["close"] = float(close) if close is not None else None
+            entry["close"] = close_dec if (close_dec is not None and close_dec > ZERO) else None
 
     return market_info
 
 
 def _calculate_positions_from_movements(cursor: sqlite3.Cursor) -> list[dict]:
-    """
-    Calcula posiciones abiertas y costo promedio ponderado a partir de `movements`.
-    Convierte `quantity_nanos` (/ 1e9) y `gross_amount_minor` / `net_cash_impact_minor` (/ 100).
-    """
     cursor.execute(
         """
         SELECT
+            movement_id,
+            trade_date,
+            trade_time_et,
             UPPER(TRIM(ticker)) AS ticker,
             movement_type,
             quantity_nanos,
@@ -97,14 +146,25 @@ def _calculate_positions_from_movements(cursor: sqlite3.Cursor) -> list[dict]:
         FROM movements
         WHERE ticker IS NOT NULL
           AND TRIM(ticker) != ''
-          AND (status IS NULL OR LOWER(TRIM(status)) NOT IN ('cancelled', 'canceled', 'void', 'rejected', 'deleted'))
-        ORDER BY trade_date ASC, COALESCE(trade_time_et, '') ASC, movement_id ASC;
+          AND (status IS NULL OR LOWER(TRIM(status)) NOT IN ('cancelled', 'canceled', 'void', 'rejected', 'deleted'));
         """
     )
 
-    agg: dict[str, dict[str, float]] = {}
+    ordered_rows = sorted(
+        cursor.fetchall(),
+        key=lambda r: (
+            str(r[1] or ""),
+            _parse_trade_time_seconds(r[2]),
+            int(r[0] or 0),
+        ),
+    )
+
+    agg: dict[str, dict[str, Decimal]] = {}
 
     for (
+        _mov_id,
+        _trade_date,
+        _trade_time_et,
         ticker,
         movement_type,
         quantity_nanos,
@@ -113,66 +173,85 @@ def _calculate_positions_from_movements(cursor: sqlite3.Cursor) -> list[dict]:
         gross_minor,
         net_minor,
         _status,
-    ) in cursor.fetchall():
+    ) in ordered_rows:
         if not ticker or quantity_nanos is None:
             continue
 
-        raw_qty = float(quantity_nanos) / NANOS_PER_UNIT
-        if abs(raw_qty) < 1e-12:
+        qty_nanos_dec = _to_decimal(quantity_nanos, ZERO)
+        if qty_nanos_dec is None or qty_nanos_dec == ZERO:
+            continue
+
+        raw_qty = qty_nanos_dec / NANOS_PER_UNIT
+        if abs(raw_qty) < Decimal("0.000000000001"):
             continue
 
         mtype = str(movement_type or "").lower().strip()
 
-        # Determina signo de la operación
         if any(k in mtype for k in ("sell", "venta", "out", "retiro", "transfer_out")):
             qty = -abs(raw_qty)
-        elif any(k in mtype for k in ("buy", "compra", "in", "deposito", "transfer_in", "split", "dividend_reinvest", "drip")):
+        elif any(
+            k in mtype
+            for k in (
+                "buy",
+                "compra",
+                "in",
+                "deposito",
+                "transfer_in",
+                "split",
+                "dividend_reinvest",
+                "drip",
+            )
+        ):
             qty = abs(raw_qty)
         else:
-            # Si movement_type no especifica dirección, respeta el signo almacenado en quantity_nanos
             qty = raw_qty
 
-        price = None
-        if exec_price is not None and float(exec_price) > 0:
-            price = float(exec_price)
-        elif stmt_price is not None and float(stmt_price) > 0:
-            price = float(stmt_price)
-
-        gross_usd = abs(float(gross_minor)) / MINOR_PER_UNIT if gross_minor is not None else None
-        net_usd = abs(float(net_minor)) / MINOR_PER_UNIT if net_minor is not None else None
-
-        # Para el costo base de compras se prioriza gross_amount (o net_cash_impact / qty*price)
-        trade_cost = gross_usd if (gross_usd is not None and gross_usd > 0) else (
-            net_usd if (net_usd is not None and net_usd > 0) else (
-                abs(qty) * price if price is not None else 0.0
-            )
+        exec_dec = _to_decimal(exec_price)
+        stmt_dec = _to_decimal(stmt_price)
+        price = (
+            exec_dec
+            if (exec_dec is not None and exec_dec > ZERO)
+            else (stmt_dec if (stmt_dec is not None and stmt_dec > ZERO) else None)
         )
 
-        # En splits positivos no se agrega costo adicional, solo aumentan las acciones
-        if "split" in mtype and qty > 0:
-            trade_cost = 0.0
+        gross_dec = _to_decimal(gross_minor)
+        net_dec = _to_decimal(net_minor)
+        gross_usd = abs(gross_dec) / MINOR_PER_UNIT if gross_dec is not None else None
+        net_usd = abs(net_dec) / MINOR_PER_UNIT if net_dec is not None else None
 
-        item = agg.setdefault(ticker, {"shares": 0.0, "cost": 0.0})
+        if gross_usd is not None and gross_usd > ZERO:
+            trade_cost = gross_usd
+        elif net_usd is not None and net_usd > ZERO:
+            trade_cost = net_usd
+        elif price is not None:
+            trade_cost = abs(qty) * price
+        else:
+            trade_cost = ZERO
 
-        if qty > 0:
+        if ("split" in mtype or "corp_action" in mtype) and qty > ZERO:
+            trade_cost = ZERO
+
+        item = agg.setdefault(ticker, {"shares": ZERO, "cost": ZERO})
+
+        if qty > ZERO:
             item["shares"] += qty
             item["cost"] += trade_cost
         else:
             sell_qty = abs(qty)
-            if item["shares"] > 1e-12:
+            if item["shares"] > ZERO:
                 avg_before = item["cost"] / item["shares"]
-                item["shares"] = max(0.0, item["shares"] - sell_qty)
+                item["shares"] = max(ZERO, item["shares"] - sell_qty)
                 item["cost"] = item["shares"] * avg_before
             else:
                 item["shares"] -= sell_qty
 
-    positions = []
+    positions: list[dict] = []
     for ticker, data in agg.items():
         shares = data["shares"]
-        if abs(shares) < 1e-7:
+        if abs(shares) < MIN_POSITION_SHARES:
             continue
         cost_basis = data["cost"]
-        avg_price = (cost_basis / shares) if shares > 0 else 0.0
+        avg_price = (cost_basis / shares) if shares > ZERO else ZERO
         positions.append(
             {
                 "ticker": ticker,
@@ -183,6 +262,11 @@ def _calculate_positions_from_movements(cursor: sqlite3.Cursor) -> list[dict]:
         )
 
     return positions
+
+
+def _format_shares(val: Decimal) -> str:
+    s = f"{val:.9f}".rstrip("0").rstrip(".")
+    return s if s else "0"
 
 
 def fetch_positions() -> list[list[str]]:
@@ -199,21 +283,23 @@ def fetch_positions() -> list[list[str]]:
         return []
 
     timestamp = utc_now()
-    enriched = []
+    enriched: list[dict] = []
 
     for pos in positions:
         ticker = pos["ticker"]
-        shares = pos["shares"]
-        avg_price = pos["avg_price"]
-        cost_basis = pos["cost_basis"]
+        shares: Decimal = pos["shares"]
+        avg_price: Decimal = pos["avg_price"]
+        cost_basis: Decimal = pos["cost_basis"]
 
         info = market_info.get(ticker, {})
-        last_price = info.get("close")
+        last_price: Decimal | None = info.get("close")
 
-        if last_price is not None and last_price > 0:
+        if last_price is not None and last_price > ZERO:
             current_value = shares * last_price
-            pnl_usd = current_value - cost_basis
-            pnl_pct = ((pnl_usd / cost_basis) * 100) if cost_basis > 0 else 0.0
+            pnl_usd: Decimal | None = current_value - cost_basis
+            pnl_pct: Decimal | None = (
+                ((pnl_usd / cost_basis) * Decimal("100")) if cost_basis > ZERO else ZERO
+            )
         else:
             current_value = cost_basis
             pnl_usd = None
@@ -235,18 +321,25 @@ def fetch_positions() -> list[list[str]]:
         )
 
     enriched.sort(key=lambda x: x["current_value"], reverse=True)
-    total_portfolio = sum(x["current_value"] for x in enriched if x["current_value"] > 0)
+    total_portfolio = sum(
+        (x["current_value"] for x in enriched if x["current_value"] > ZERO),
+        ZERO,
+    )
 
     rows: list[list[str]] = []
     for idx, item in enumerate(enriched, start=1):
-        weight_pct = (item["current_value"] / total_portfolio * 100) if total_portfolio > 0 else 0.0
+        weight_pct = (
+            (item["current_value"] / total_portfolio * Decimal("100"))
+            if total_portfolio > ZERO
+            else ZERO
+        )
         rows.append(
             [
                 str(idx),
                 item["ticker"],
                 item["name"],
                 item["sector"],
-                f"{item['shares']:.9f}".rstrip("0").rstrip("."),
+                _format_shares(item["shares"]),
                 f"{item['avg_price']:.2f}",
                 f"{item['cost_basis']:.2f}",
                 f"{item['last_price']:.2f}" if item["last_price"] is not None else "",
