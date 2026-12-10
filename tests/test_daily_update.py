@@ -11,9 +11,9 @@ class DailyUpdateTests(unittest.TestCase):
         "src.daily_update.sync_market_tabs",
         return_value={
             "updated": True,
-            "count": 1,
-            "symbol": "AAPL",
-            "date": "2026-09-28",
+            "rows": 113,
+            "date": "2026-12-09",
+            "market_current_synced": True,
         },
     )
     @patch("src.daily_update.run_targets_update")
@@ -34,7 +34,7 @@ class DailyUpdateTests(unittest.TestCase):
         mock_export_targets.assert_called_once()
         mock_export_positions.assert_called_once()
         self.assertTrue(result["updated"])
-        self.assertEqual(result["symbol"], "AAPL")
+        self.assertEqual(result["rows"], 113)
 
     @patch("src.daily_update.export_positions_sheet")
     @patch("src.daily_update.export_targets_sheet")
@@ -42,7 +42,7 @@ class DailyUpdateTests(unittest.TestCase):
         "src.daily_update.sync_market_tabs",
         return_value={
             "updated": False,
-            "reason": "No hay datos en SQLite",
+            "reason": "market_current.csv está vacío",
         },
     )
     @patch("src.daily_update.run_targets_update")
@@ -63,7 +63,7 @@ class DailyUpdateTests(unittest.TestCase):
         mock_export_targets.assert_called_once()
         mock_export_positions.assert_called_once()
         self.assertFalse(result["updated"])
-        self.assertEqual(result["reason"], "No hay datos en SQLite")
+        self.assertEqual(result["reason"], "market_current.csv está vacío")
 
 
 if __name__ == "__main__":

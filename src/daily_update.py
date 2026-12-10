@@ -19,7 +19,7 @@ def run_daily_update(
     print(f"2/4 Verificando precios objetivo de analistas (cada {target_days} días)...")
     run_targets_update(force=force_targets, max_age_days=target_days)
 
-    print("3/4 Sincronizando Dashboard y Market_Current en Google Sheets...")
+    print("3/4 Sincronizando Market_Current en Google Sheets...")
     sync_result = sync_market_tabs()
 
     print("4/4 Exportando Analyst Targets y Posiciones a Google Sheets...")
@@ -27,16 +27,21 @@ def run_daily_update(
     export_positions_sheet()
 
     if sync_result.get("updated"):
-        count = sync_result.get("count", 1)
+        rows = sync_result.get("rows", 0)
         date_str = sync_result.get("date", "")
-        print(f"Actualización diaria completada: {count} instrumentos ({date_str}).")
+        print(
+            f"Actualización diaria completada: {rows} instrumentos en Market_Current ({date_str})."
+        )
     else:
         print(
-            "Actualización diaria finalizada sin filas nuevas de dashboard: "
+            "Actualización diaria finalizada sin actualización en Market_Current: "
             f"{sync_result.get('reason', 'Sin datos')}"
         )
 
     return sync_result
+
+
+run = run_daily_update
 
 
 if __name__ == "__main__":

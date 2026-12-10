@@ -1,5 +1,6 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
+import csv
 import os
 import sqlite3
 import sys
@@ -195,6 +196,7 @@ def sync_dashboard_table(
     tab_name: str = "Dashboard",
     rows: list[dict] | None = None,
 ) -> dict:
+    """Conservada por compatibilidad con tests unitarios; ya no se invoca en run_sync."""
     if rows is None:
         rows = get_all_dashboard_rows()
 
@@ -234,16 +236,14 @@ def sync_market_current_tab(
     spreadsheet_id: str,
     tab_name: str = "Market_Current",
 ) -> dict:
-    csv_path = Path(__file__).resolve().parents[1] / "data" / "market_current.csv"
+    csv_path = ROOT_DIR / "data" / "market_current.csv"
     if not csv_path.exists():
         return {"updated": False, "reason": "market_current.csv no existe"}
-
-    import csv
 
     with open(csv_path, encoding="utf-8", newline="") as f:
         reader = list(csv.reader(f))
 
-    if not reader:
+    if len(reader) <= 1:
         return {"updated": False, "reason": "market_current.csv está vacío"}
 
     service.spreadsheets().values().clear(
@@ -258,7 +258,19 @@ def sync_market_current_tab(
         body={"values": reader},
     ).execute()
 
-    return {"updated": True, "rows": len(reader) - 1}
+    headers = reader[0]
+    date_idx = headers.index("trade_date") if "trade_date" in headers else -1
+    latest_date = (
+        max((r[date_idx] for r in reader[1:] if len(r) > date_idx and r[date_idx]), default="")
+        if date_idx >= 0
+        else ""
+    )
+
+    return {
+        "updated": True,
+        "rows": len(reader) - 1,
+        "date": latest_date,
+    }
 
 
 def sync_latest_daily_row(
@@ -288,31 +300,21 @@ def sync_latest_daily_row(
     }
 
 
-def run_sync(sync_current_tab: bool = True) -> dict:
+def run_sync() -> dict:
+    """Sincroniza únicamente Market_Current en Google Sheets (no toca Dashboard)."""
     spreadsheet_id = os.getenv("GOOGLE_SPREADSHEET_ID")
-    dashboard_tab = os.getenv("GOOGLE_SHEETS_TAB", "Dashboard")
 
     if not spreadsheet_id:
         raise ValueError("GOOGLE_SPREADSHEET_ID no está configurado en .env")
 
     service = get_sheets_service()
-    res = sync_dashboard_table(
+    res = sync_market_current_tab(
         service=service,
         spreadsheet_id=spreadsheet_id,
-        tab_name=dashboard_tab,
+        tab_name="Market_Current",
     )
-
-    if sync_current_tab and res.get("updated"):
-        try:
-            sync_market_current_tab(
-                service=service,
-                spreadsheet_id=spreadsheet_id,
-                tab_name="Market_Current",
-            )
-            res["market_current_synced"] = True
-        except Exception as exc:
-            res["market_current_error"] = str(exc)
-
+    if res.get("updated"):
+        res["market_current_synced"] = True
     return res
 
 
