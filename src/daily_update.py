@@ -1,25 +1,38 @@
-from src.pipeline import run
-from src.sheets_sync import run_sync
+﻿from __future__ import annotations
+
+import argparse
+
+from src.analyst_targets import TARGET_REFRESH_DAYS, run as run_targets_update
+from src.market_pipeline import run as run_market_pipeline
+from src.sync_market_sheets import run_sync as sync_market_tabs
+from src.sync_positions_sheet import export_to_google_sheets as export_positions_sheet
+from src.sync_targets_sheet import export_to_google_sheets as export_targets_sheet
 
 
-def run_daily_update():
-    print("1/2 Ejecutando actualización de mercado...")
-    run()
+def run_daily_update(
+    force_targets: bool = False,
+    target_days: int = TARGET_REFRESH_DAYS,
+) -> dict:
+    print("1/4 Ejecutando pipeline de precios y metadatos...")
+    run_market_pipeline()
 
-    print("2/2 Sincronizando dashboard de Google Sheets...")
-    sync_result = run_sync()
+    print(f"2/4 Verificando precios objetivo de analistas (cada {target_days} días)...")
+    run_targets_update(force=force_targets, max_age_days=target_days)
+
+    print("3/4 Sincronizando Dashboard y Market_Current en Google Sheets...")
+    sync_result = sync_market_tabs()
+
+    print("4/4 Exportando Analyst Targets y Posiciones a Google Sheets...")
+    export_targets_sheet()
+    export_positions_sheet()
 
     if sync_result.get("updated"):
         count = sync_result.get("count", 1)
         date_str = sync_result.get("date", "")
-        symbols = sync_result.get("symbols")
-        sym_info = f" [{', '.join(symbols)}]" if symbols else f" ({sync_result.get('symbol', '')})"
-        print(
-            f"Actualización completada: {count} instrumentos sincronizados — {date_str}{sym_info}"
-        )
+        print(f"Actualización diaria completada: {count} instrumentos ({date_str}).")
     else:
         print(
-            "Actualización completada sin sincronización: "
+            "Actualización diaria finalizada sin filas nuevas de dashboard: "
             f"{sync_result.get('reason', 'Sin datos')}"
         )
 
@@ -27,4 +40,17 @@ def run_daily_update():
 
 
 if __name__ == "__main__":
-    run_daily_update()
+    parser = argparse.ArgumentParser(description="Actualización diaria de trading_database")
+    parser.add_argument(
+        "--force-targets",
+        action="store_true",
+        help="Fuerza la actualización de precios objetivo aunque no haya vencido el plazo.",
+    )
+    parser.add_argument(
+        "--target-days",
+        type=int,
+        default=TARGET_REFRESH_DAYS,
+        help="Días mínimos entre actualizaciones de precios objetivo (ej. 15 o 20).",
+    )
+    args = parser.parse_args()
+    run_daily_update(force_targets=args.force_targets, target_days=args.target_days)

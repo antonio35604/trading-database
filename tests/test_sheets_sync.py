@@ -2,7 +2,7 @@ import sqlite3
 import unittest
 from unittest.mock import MagicMock, patch
 
-from src.sheets_sync import (
+from src.sync_market_sheets import (
     DASHBOARD_HEADERS,
     build_dashboard_row,
     build_full_dashboard_row,
@@ -249,7 +249,7 @@ class SheetsSyncTests(unittest.TestCase):
         self.assertTrue(result["updated"])
         self.assertEqual(result["symbol"], "AAPL")
 
-    @patch("src.sheets_sync.get_latest_daily_row", return_value=None)
+    @patch("src.sync_market_sheets.get_latest_daily_row", return_value=None)
     def test_sync_without_data_does_not_write(self, _mock_latest_row):
         service = MagicMock()
 

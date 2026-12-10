@@ -1,5 +1,5 @@
 import sqlite3
-from src.pipeline import DB_PATH
+from src.market_pipeline import DB_PATH
 
 
 QUERY = """

@@ -2,13 +2,13 @@ import os
 from unittest.mock import MagicMock, patch
 
 import requests
-import src.pipeline as pipeline
+import src.market_pipeline as pipeline
 
 import sqlite3
 import unittest
 
-from src.pipeline import initialize_db, save_price, upsert_instrument
-from src.pipeline import get_active_tickers
+from src.market_pipeline import initialize_db, save_price, upsert_instrument
+from src.market_pipeline import get_active_tickers
 
 import csv
 import tempfile
@@ -173,7 +173,7 @@ class TiingoClientTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Falta TIINGO_API_TOKEN"):
             pipeline.tiingo_prices("AAPL")
 
-    @patch("src.pipeline.TIINGO_SESSION.get")
+    @patch("src.market_pipeline.TIINGO_SESSION.get")
     def test_tiingo_prices_rejects_empty_response(self, mock_get):
         response = MagicMock()
         response.status_code = 200
@@ -185,7 +185,7 @@ class TiingoClientTests(unittest.TestCase):
 
         response.raise_for_status.assert_called_once()
 
-    @patch("src.pipeline.TIINGO_SESSION.get")
+    @patch("src.market_pipeline.TIINGO_SESSION.get")
     def test_tiingo_prices_propagates_http_error(self, mock_get):
         response = MagicMock()
         response.status_code = 401

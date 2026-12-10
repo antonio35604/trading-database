@@ -1,23 +1,24 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
+import argparse
 import os
 import sqlite3
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import yfinance as yf
 from dotenv import load_dotenv
 
+from src.market_pipeline import DB_PATH
+
 
 BASE_DIR = Path(__file__).resolve().parents[1]
-DB_PATH = BASE_DIR / "data" / "trading.db"
 
 load_dotenv(BASE_DIR / ".env")
 
-YAHOO_DELAY_SECONDS = float(
-    os.getenv("YAHOO_DELAY_SECONDS", "1.0")
-)
+YAHOO_DELAY_SECONDS = float(os.getenv("YAHOO_DELAY_SECONDS", "1.0"))
+TARGET_REFRESH_DAYS = int(os.getenv("TARGET_REFRESH_DAYS", "15"))
 
 
 def utc_now() -> str:
@@ -63,8 +64,39 @@ def get_active_tickers(conn: sqlite3.Connection) -> list[str]:
     return [row[0] for row in rows]
 
 
+def needs_target_refresh(
+    conn: sqlite3.Connection,
+    ticker: str,
+    max_age_days: int = TARGET_REFRESH_DAYS,
+    force: bool = False,
+) -> bool:
+    if force:
+        return True
+
+    row = conn.execute(
+        """
+        SELECT target_mean, updated_at
+        FROM analyst_price_targets
+        WHERE ticker = ?
+        """,
+        (ticker,),
+    ).fetchone()
+
+    if row is None or row[0] is None or not row[1]:
+        return True
+
+    try:
+        updated_dt = datetime.fromisoformat(str(row[1]).replace("Z", "+00:00"))
+        if updated_dt.tzinfo is None:
+            updated_dt = updated_dt.replace(tzinfo=timezone.utc)
+        age = datetime.now(timezone.utc) - updated_dt
+        return age >= timedelta(days=max_age_days)
+    except ValueError:
+        return True
+
+
 def fetch_price_target(ticker: str) -> dict:
-    info = yf.Ticker(ticker).info
+    info = yf.Ticker(ticker).info or {}
 
     return {
         "ticker": ticker,
@@ -127,16 +159,16 @@ def calculate_upside(
     close_price: float | None,
     target_mean: float | None,
 ) -> float | None:
-    if close_price is None or target_mean is None:
-        return None
-
-    if close_price == 0:
+    if close_price is None or target_mean is None or close_price == 0:
         return None
 
     return (target_mean - close_price) / close_price * 100
 
 
-def run() -> None:
+def run(
+    force: bool = False,
+    max_age_days: int = TARGET_REFRESH_DAYS,
+) -> None:
     conn = connect()
 
     try:
@@ -148,9 +180,19 @@ def run() -> None:
             print("No hay tickers activos en SQLite.")
             return
 
-        print(f"Actualizando objetivos de analistas para {len(tickers)} tickers...")
+        print(
+            f"Evaluando objetivos de analistas para {len(tickers)} tickers "
+            f"(cadencia: cada {max_age_days} días, force={force})..."
+        )
+
+        updated_count = 0
+        skipped_count = 0
 
         for ticker in tickers:
+            if not needs_target_refresh(conn, ticker, max_age_days=max_age_days, force=force):
+                skipped_count += 1
+                continue
+
             try:
                 target = fetch_price_target(ticker)
 
@@ -160,6 +202,7 @@ def run() -> None:
 
                 save_price_target(conn, target)
                 conn.commit()
+                updated_count += 1
 
                 print(
                     f"{ticker}: OK — objetivo medio="
@@ -173,11 +216,27 @@ def run() -> None:
             finally:
                 time.sleep(YAHOO_DELAY_SECONDS)
 
-        print("Actualización de objetivos de analistas completada.")
+        print(
+            f"Objetivos de analistas listos: {updated_count} actualizados, "
+            f"{skipped_count} al día."
+        )
 
     finally:
         conn.close()
 
 
 if __name__ == "__main__":
-    run()
+    parser = argparse.ArgumentParser(description="Actualiza objetivos de analistas")
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Actualiza todos los tickers activos sin esperar la ventana de días.",
+    )
+    parser.add_argument(
+        "--days",
+        type=int,
+        default=TARGET_REFRESH_DAYS,
+        help="Días mínimos entre actualizaciones de precios objetivo (ej. 15 o 20).",
+    )
+    args = parser.parse_args()
+    run(force=args.force, max_age_days=args.days)

@@ -12,7 +12,7 @@ from dotenv import load_dotenv
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from src.yahoo_prices import extract_ticker_rows, fetch_yahoo_daily
+from src.yahoo_client import extract_ticker_rows, fetch_yahoo_daily
 
 
 BASE_DIR = Path(__file__).resolve().parents[1]

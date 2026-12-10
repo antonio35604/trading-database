@@ -2,7 +2,7 @@ import copy
 import sqlite3
 import unittest
 from pathlib import Path
-from src.pipeline import initialize_db
+from src.market_pipeline import initialize_db
 from src.portfolio_schema import initialize_portfolio
 from src.import_statement_income import import_income, ledger
 

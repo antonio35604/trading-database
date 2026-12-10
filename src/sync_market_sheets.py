@@ -13,7 +13,7 @@ from dotenv import load_dotenv
 from google.oauth2.service_account import Credentials
 from googleapiclient.discovery import build
 
-from src.pipeline import connect, initialize_db
+from src.market_pipeline import connect, initialize_db
 
 load_dotenv(ROOT_DIR / ".env")
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]

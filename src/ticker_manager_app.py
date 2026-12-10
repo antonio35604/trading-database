@@ -12,7 +12,7 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from src.pipeline import connect, initialize_db
+from src.market_pipeline import connect, initialize_db
 
 
 st.set_page_config(

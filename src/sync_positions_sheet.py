@@ -10,12 +10,15 @@ from pathlib import Path
 import gspread
 from dotenv import load_dotenv
 
-from src.pipeline import DB_PATH
+from src.market_pipeline import DB_PATH
 
 
-BASE_DIR = Path(__file__).resolve().parent
+SRC_DIR = Path(__file__).resolve().parent
+ROOT_DIR = SRC_DIR.parent
 
-load_dotenv(BASE_DIR / ".env")
+load_dotenv(ROOT_DIR / ".env")
+if not os.getenv("GOOGLE_SPREADSHEET_ID"):
+    load_dotenv(SRC_DIR / ".env")
 
 SPREADSHEET_ID = os.getenv("GOOGLE_SPREADSHEET_ID")
 TARGET_WORKSHEET = "Posiciones"
@@ -49,6 +52,13 @@ _TIME_RE = re.compile(
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _resolve_credentials_path() -> Path | None:
+    for candidate in (ROOT_DIR / "credentials.json", SRC_DIR / "credentials.json"):
+        if candidate.exists():
+            return candidate
+    return None
 
 
 def _to_decimal(val: object, default: Decimal | None = None) -> Decimal | None:
@@ -364,12 +374,12 @@ def export_to_google_sheets() -> None:
         print("No hay posiciones abiertas para exportar.")
         return
 
-    credentials_path = BASE_DIR / "credentials.json"
+    credentials_path = _resolve_credentials_path()
 
-    if not credentials_path.exists():
+    if credentials_path is None:
         raise FileNotFoundError(
-            "credentials.json no existe. Colócalo en la raíz del proyecto "
-            "y no lo subas a GitHub."
+            f"credentials.json no existe en {ROOT_DIR}. "
+            "Colócalo en la raíz del proyecto y no lo subas a GitHub."
         )
 
     gc = gspread.service_account(filename=str(credentials_path))
