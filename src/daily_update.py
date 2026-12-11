@@ -3,6 +3,11 @@
 import argparse
 
 from src.analyst_targets import TARGET_REFRESH_DAYS, run as run_targets_update
+from src.dividend_metrics import (
+    DIVIDEND_REFRESH_DAYS,
+    export_dividends_to_sheets,
+    run_dividend_update,
+)
 from src.market_pipeline import run as run_market_pipeline
 from src.sync_market_sheets import run_sync as sync_market_tabs
 from src.sync_positions_sheet import export_to_google_sheets as export_positions_sheet
@@ -12,25 +17,32 @@ from src.sync_targets_sheet import export_to_google_sheets as export_targets_she
 def run_daily_update(
     force_targets: bool = False,
     target_days: int = TARGET_REFRESH_DAYS,
+    force_dividends: bool = False,
+    dividend_days: int = DIVIDEND_REFRESH_DAYS,
 ) -> dict:
-    print("1/4 Ejecutando pipeline de precios y metadatos...")
+    print("1/5 Ejecutando pipeline de precios y metadatos...")
     run_market_pipeline()
 
-    print(f"2/4 Verificando precios objetivo de analistas (cada {target_days} días)...")
+    print(f"2/5 Verificando precios objetivo de analistas (cada {target_days} días)...")
     run_targets_update(force=force_targets, max_age_days=target_days)
 
-    print("3/4 Sincronizando Market_Current en Google Sheets...")
+    print(f"3/5 Verificando métricas de dividendos (cada {dividend_days} días)...")
+    div_result = run_dividend_update(force=force_dividends, max_age_days=dividend_days)
+
+    print("4/5 Sincronizando Market_Current en Google Sheets...")
     sync_result = sync_market_tabs()
 
-    print("4/4 Exportando Analyst Targets y Posiciones a Google Sheets...")
+    print("5/5 Exportando Analyst Targets, Posiciones y Dividendos a Google Sheets...")
     export_targets_sheet()
     export_positions_sheet()
+    export_dividends_to_sheets()
 
     if sync_result.get("updated"):
         rows = sync_result.get("rows", 0)
         date_str = sync_result.get("date", "")
         print(
-            f"Actualización diaria completada: {rows} instrumentos en Market_Current ({date_str})."
+            f"Actualización diaria completada: {rows} instrumentos en Market_Current ({date_str}) "
+            f"| Dividendos: {div_result.get('updated', 0)} actualizados, {div_result.get('skipped', 0)} al día."
         )
     else:
         print(
@@ -57,5 +69,21 @@ if __name__ == "__main__":
         default=TARGET_REFRESH_DAYS,
         help="Días mínimos entre actualizaciones de precios objetivo (ej. 15 o 20).",
     )
+    parser.add_argument(
+        "--force-dividends",
+        action="store_true",
+        help="Fuerza la actualización de métricas de dividendos aunque no haya vencido el plazo.",
+    )
+    parser.add_argument(
+        "--dividend-days",
+        type=int,
+        default=DIVIDEND_REFRESH_DAYS,
+        help="Días mínimos entre actualizaciones de métricas de dividendos (ej. 7).",
+    )
     args = parser.parse_args()
-    run_daily_update(force_targets=args.force_targets, target_days=args.target_days)
+    run_daily_update(
+        force_targets=args.force_targets,
+        target_days=args.target_days,
+        force_dividends=args.force_dividends,
+        dividend_days=args.dividend_days,
+    )
