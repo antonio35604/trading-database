@@ -37,12 +37,14 @@ class MarketDatabaseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             with patch.object(pipeline, "DATA_DIR", Path(temp_dir)):
                 pipeline.export_current(self.conn)
+                current_file = Path(temp_dir) / "market_current.csv"
+                history_file = Path(temp_dir) / "market_history.csv"
 
-            current_file = Path(temp_dir) / "market_current.csv"
-            history_file = Path(temp_dir) / "market_history.csv"
+                self.assertTrue(current_file.exists())
+                self.assertFalse(history_file.exists())
 
-            self.assertTrue(current_file.exists())
-            self.assertTrue(history_file.exists())
+                pipeline.export_current(self.conn, export_history=True)
+                self.assertTrue(history_file.exists())
 
             with current_file.open(encoding="utf-8", newline="") as file:
                 rows = list(csv.DictReader(file))

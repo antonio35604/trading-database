@@ -372,7 +372,7 @@ def validate_with_yfinance(
         return f"error validación: {exc}"
 
 
-def export_current(conn: sqlite3.Connection) -> None:
+def export_current(conn: sqlite3.Connection, export_history: bool = False) -> None:
     cols = {r[1] for r in conn.execute("PRAGMA table_info(instruments)").fetchall()}
     has_sp500 = "is_sp500" in cols
     has_universe = "universe" in cols
@@ -461,34 +461,35 @@ def export_current(conn: sqlite3.Connection) -> None:
 
     current_df.to_csv(DATA_DIR / "market_current.csv", index=False)
 
-    history_query = """
-        SELECT
-            m.ticker,
-            i.name,
-            i.exchange,
-            i.sector,
-            i.industry,
-            i.currency,
-            m.trade_date,
-            m.open,
-            m.high,
-            m.low,
-            m.close,
-            m.adj_close,
-            m.volume,
-            m.daily_change,
-            m.daily_change_pct,
-            m.market_cap,
-            m.source,
-            m.downloaded_at
-        FROM market_daily AS m
-        JOIN instruments AS i
-          ON i.ticker = m.ticker
-        ORDER BY m.ticker, m.trade_date;
-    """
+    if export_history:
+        history_query = """
+            SELECT
+                m.ticker,
+                i.name,
+                i.exchange,
+                i.sector,
+                i.industry,
+                i.currency,
+                m.trade_date,
+                m.open,
+                m.high,
+                m.low,
+                m.close,
+                m.adj_close,
+                m.volume,
+                m.daily_change,
+                m.daily_change_pct,
+                m.market_cap,
+                m.source,
+                m.downloaded_at
+            FROM market_daily AS m
+            JOIN instruments AS i
+              ON i.ticker = m.ticker
+            ORDER BY m.ticker, m.trade_date;
+        """
 
-    history_df = pd.read_sql_query(history_query, conn)
-    history_df.to_csv(DATA_DIR / "market_history.csv", index=False)
+        history_df = pd.read_sql_query(history_query, conn)
+        history_df.to_csv(DATA_DIR / "market_history.csv", index=False)
 
 
 def get_active_ticker_pairs(conn: sqlite3.Connection) -> list[tuple[str, str]]:
