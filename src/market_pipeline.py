@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import os
 import sqlite3
@@ -24,6 +24,7 @@ load_dotenv(BASE_DIR / ".env")
 TOKEN = os.getenv("TIINGO_API_TOKEN", "").strip()
 TICKERS = [x.strip().upper() for x in os.getenv("TICKERS", "").split(",") if x.strip()]
 VALIDATE = os.getenv("VALIDATE_WITH_YFINANCE", "true").lower() == "true"
+REFRESH_METADATA_DAYS = int(os.getenv("REFRESH_METADATA_DAYS", "7"))
 
 TIINGO_DELAY_SECONDS = float(os.getenv("TIINGO_DELAY_SECONDS", "1.5"))
 TIINGO_RETRIES = int(os.getenv("TIINGO_RETRIES", "3"))
@@ -137,10 +138,10 @@ def upsert_instrument(conn: sqlite3.Connection, ticker: str) -> None:
     )
 
 
-def fetch_yfinance_metadata(ticker: str) -> dict:
+def fetch_yfinance_metadata(yf_ticker: str) -> dict:
     import yfinance as yf
 
-    info = yf.Ticker(ticker).info or {}
+    info = yf.Ticker(yf_ticker).info or {}
     return {
         "name": info.get("longName") or info.get("shortName"),
         "exchange": info.get("exchange"),
@@ -176,6 +177,33 @@ def save_metadata(conn: sqlite3.Connection, ticker: str, metadata: dict) -> None
     )
 
 
+def should_refresh_metadata(conn: sqlite3.Connection, ticker: str) -> bool:
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(instruments)").fetchall()}
+    has_sp500 = "is_sp500" in cols
+    select_sql = (
+        "SELECT name, sector, industry, updated_at, is_sp500 FROM instruments WHERE ticker = ?"
+        if has_sp500
+        else "SELECT name, sector, industry, updated_at, 0 FROM instruments WHERE ticker = ?"
+    )
+    row = conn.execute(select_sql, (ticker,)).fetchone()
+    if not row:
+        return True
+    name, sector, industry, updated_at, is_sp500 = row
+    if not name or not sector or not industry:
+        return True
+    if is_sp500:
+        return False
+    if not updated_at:
+        return True
+    try:
+        dt = datetime.fromisoformat(str(updated_at).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return (datetime.now(timezone.utc) - dt) >= timedelta(days=REFRESH_METADATA_DAYS)
+    except ValueError:
+        return True
+
+
 def update_market_cap(
     conn: sqlite3.Connection, ticker: str, trade_date: str, market_cap
 ) -> None:
@@ -195,7 +223,8 @@ def tiingo_prices(ticker: str) -> list[dict]:
     if not TOKEN:
         raise RuntimeError("Falta TIINGO_API_TOKEN en .env")
 
-    url = f"https://api.tiingo.com/tiingo/daily/{ticker}/prices"
+    tiingo_symbol = ticker.replace(".", "-")
+    url = f"https://api.tiingo.com/tiingo/daily/{tiingo_symbol}/prices"
     start_date = (datetime.now(timezone.utc) - timedelta(days=10)).strftime("%Y-%m-%d")
 
     try:
@@ -294,7 +323,7 @@ def save_price(
 
 
 def validate_with_yfinance(
-    ticker: str,
+    yf_ticker: str,
     price_row: dict,
     source: str = "tiingo",
 ) -> str:
@@ -308,7 +337,7 @@ def validate_with_yfinance(
         import yfinance as yf
 
         data = yf.download(
-            ticker,
+            yf_ticker,
             period="5d",
             interval="1d",
             auto_adjust=False,
@@ -395,7 +424,19 @@ def export_current(conn: sqlite3.Connection) -> None:
     history_df.to_csv(DATA_DIR / "market_history.csv", index=False)
 
 
-def get_active_tickers(conn: sqlite3.Connection) -> list[str]:
+def get_active_ticker_pairs(conn: sqlite3.Connection) -> list[tuple[str, str]]:
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(instruments)").fetchall()}
+    if "ticker_yf" in cols:
+        rows = conn.execute(
+            """
+            SELECT ticker, COALESCE(NULLIF(TRIM(ticker_yf), ''), ticker) AS yf_symbol
+            FROM instruments
+            WHERE is_active = 1
+            ORDER BY ticker
+            """
+        ).fetchall()
+        return [(str(r[0]), str(r[1])) for r in rows]
+
     rows = conn.execute(
         """
         SELECT ticker
@@ -404,8 +445,11 @@ def get_active_tickers(conn: sqlite3.Connection) -> list[str]:
         ORDER BY ticker
         """
     ).fetchall()
+    return [(str(r[0]), str(r[0])) for r in rows]
 
-    return [row[0] for row in rows]
+
+def get_active_tickers(conn: sqlite3.Connection) -> list[str]:
+    return [tk for tk, _ in get_active_ticker_pairs(conn)]
 
 
 def run() -> None:
@@ -414,7 +458,9 @@ def run() -> None:
     try:
         initialize_db(conn)
 
-        tickers = get_active_tickers(conn)
+        pairs = get_active_ticker_pairs(conn)
+        tickers = [tk for tk, _ in pairs]
+        yf_map = {tk: yf_tk for tk, yf_tk in pairs}
 
         if not tickers:
             print("No hay tickers activos en SQLite.")
@@ -422,23 +468,27 @@ def run() -> None:
 
         print(f"Procesando {len(tickers)} tickers activos...")
 
+        yahoo_symbols = sorted({yf_tk for _, yf_tk in pairs})
         try:
             print("Descargando datos por lotes desde Yahoo Finance...")
-            yahoo_data = fetch_yahoo_daily(tickers)
+            yahoo_data = fetch_yahoo_daily(yahoo_symbols)
         except Exception as exc:
             print(f"Yahoo Finance falló: {exc}")
             yahoo_data = None
 
         for ticker in tickers:
+            yf_symbol = yf_map.get(ticker, ticker)
             try:
                 upsert_instrument(conn, ticker)
 
-                metadata = fetch_yfinance_metadata(ticker)
-                save_metadata(conn, ticker, metadata)
+                metadata = {}
+                if should_refresh_metadata(conn, ticker):
+                    metadata = fetch_yfinance_metadata(yf_symbol)
+                    save_metadata(conn, ticker, metadata)
 
                 rows = []
                 if yahoo_data is not None:
-                    rows = extract_ticker_rows(yahoo_data, ticker)
+                    rows = extract_ticker_rows(yahoo_data, yf_symbol)
 
                 if rows:
                     source = "yfinance"
@@ -455,15 +505,16 @@ def run() -> None:
 
                 latest_row = rows[-1]
 
-                update_market_cap(
-                    conn,
-                    ticker,
-                    str(latest_row["date"])[:10],
-                    metadata.get("market_cap"),
-                )
+                if metadata.get("market_cap") is not None:
+                    update_market_cap(
+                        conn,
+                        ticker,
+                        str(latest_row["date"])[:10],
+                        metadata.get("market_cap"),
+                    )
 
                 validation_status = validate_with_yfinance(
-                    ticker,
+                    yf_symbol,
                     latest_row,
                     source=source,
                 )
