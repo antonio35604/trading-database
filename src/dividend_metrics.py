@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import os
 import sqlite3
@@ -98,8 +98,8 @@ def _infer_frequency(div_rate: float | None, last_div: float | None) -> str:
     return "Variable/Trimestral"
 
 
-def fetch_dividend_metric(ticker: str) -> dict:
-    tk = yf.Ticker(ticker)
+def fetch_dividend_metric(ticker: str, yf_symbol: str | None = None) -> dict:
+    tk = yf.Ticker((yf_symbol or ticker).strip())
     info = tk.info or {}
 
     price = info.get("currentPrice") or info.get("regularMarketPrice") or info.get("previousClose")
@@ -154,6 +154,12 @@ def run_dividend_update(force: bool = False, max_age_days: int = DIVIDEND_REFRES
         updated_count = 0
         skipped_count = 0
 
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(instruments)").fetchall()}
+        yf_map = {t: t.replace('.', '-') for t in tickers}
+        if 'ticker_yf' in cols and tickers:
+            ph = ','.join('?' for _ in tickers)
+            for t, yf_t in conn.execute(f"SELECT ticker, COALESCE(NULLIF(TRIM(ticker_yf), ''), ticker) FROM instruments WHERE ticker IN ({ph})", tickers).fetchall():
+                if yf_t: yf_map[str(t)] = str(yf_t).strip()
         for ticker in tickers:
             prev = existing.get(ticker)
             is_fresh = False
@@ -169,7 +175,7 @@ def run_dividend_update(force: bool = False, max_age_days: int = DIVIDEND_REFRES
                 continue
 
             try:
-                data = fetch_dividend_metric(ticker)
+                data = fetch_dividend_metric(ticker, yf_map.get(ticker))
                 conn.execute(
                     """
                     INSERT INTO dividend_metrics (

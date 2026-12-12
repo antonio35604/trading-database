@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import argparse
 import os
@@ -95,8 +95,9 @@ def needs_target_refresh(
         return True
 
 
-def fetch_price_target(ticker: str) -> dict:
-    info = yf.Ticker(ticker).info or {}
+def fetch_price_target(ticker: str, yf_symbol: str | None = None) -> dict:
+    sym = (yf_symbol or ticker).replace('.', '-').strip()
+    info = yf.Ticker(sym).info or {}
 
     return {
         "ticker": ticker,
@@ -175,6 +176,17 @@ def run(
         initialize_target_table(conn)
 
         tickers = get_active_tickers(conn)
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(instruments)").fetchall()}
+        yf_map = {t: t.replace(".", "-") for t in tickers}
+        if "ticker_yf" in cols and tickers:
+            ph = ",".join("?" for _ in tickers)
+            for t, yf_t in conn.execute(
+                f"SELECT ticker, COALESCE(NULLIF(TRIM(ticker_yf), ''), ticker) FROM instruments WHERE ticker IN ({ph})",
+                tickers,
+            ).fetchall():
+                if yf_t:
+                    yf_map[str(t)] = str(yf_t).strip()
+
 
         if not tickers:
             print("No hay tickers activos en SQLite.")
@@ -194,7 +206,7 @@ def run(
                 continue
 
             try:
-                target = fetch_price_target(ticker)
+                target = fetch_price_target(ticker, yf_map.get(ticker))
 
                 if target["target_mean"] is None:
                     print(f"{ticker}: sin precio objetivo disponible")
