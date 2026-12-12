@@ -1,21 +1,20 @@
 # Trading Database
 
-Base histórica local para seguimiento de instrumentos financieros. El proyecto descarga precios diarios principalmente desde Yahoo Finance (`yfinance`), usa Tiingo como respaldo controlado, almacena la información en SQLite y sincroniza un dashboard en Google Sheets.
+Base histórica local para seguimiento de instrumentos financieros. El proyecto descarga precios diarios principalmente desde Yahoo Finance (`yfinance`), usa Tiingo como respaldo controlado, almacena la información en SQLite (`data/trading.db`) y sincroniza un dashboard y hojas auxiliares en Google Sheets.
 
 ## Arquitectura de datos
 
-- **Fuente principal:** Yahoo Finance mediante descargas por lotes con `yfinance`.
-- **Fuente de respaldo:** Tiingo, usada solamente cuando Yahoo no devuelve datos para un ticker.
-- **Base local:** SQLite, en `data/trading.db`.
-- **Dashboard:** Google Sheets, actualizado desde los datos más recientes en SQLite.
-- **Objetivos de analistas:** promedio, máximo, mínimo, mediana, número de analistas y recomendación, obtenidos con `yfinance`.
+- **Fuente principal:** Yahoo Finance mediante `yfinance` (con soporte de mapeo `ticker_yf` para símbolos con formato especial como clases de acciones o equivalentes en Yahoo).
+- **Fuente de respaldo:** Tiingo, usada cuando Yahoo no devuelve datos para un ticker.
+- **Base local:** SQLite, en `data/trading.db`, con tablas para instrumentos (`instruments`, incluyendo `is_sp500`, `universe` y `ticker_yf`), series diarias (`market_daily` con `market_cap`), objetivos de analistas (`analyst_price_targets`) y métricas de dividendos.
+- **Exportación y dashboard:** Genera `data/market_current.csv` (con columnas `sp500` `Sí`/`No` y `universe` `SP500`/`CUSTOM`) y sincroniza la pestaña `Market_Current`, además de exportar objetivos de analistas, posiciones y dividendos a Google Sheets. La exportación de `data/market_history.csv` es opt-in (`export_history=True` en `export_current`).
 
 ## Requisitos
 
 - Python 3.11 o superior.
 - Git.
-- Una cuenta y token de Tiingo, necesario para el respaldo.
-- Credenciales de Google Sheets para la sincronización del dashboard.
+- Una cuenta y token de Tiingo para el respaldo.
+- Credenciales de Google Sheets para la sincronización del dashboard y hojas complementarias.
 
 ## Configuración en Windows
 
@@ -45,14 +44,13 @@ VALIDATE_WITH_YFINANCE=true
 python -m src.daily_update
 ```
 
-El proceso:
+El flujo de actualización diaria ejecuta 5 etapas:
 
-1. Obtiene los tickers activos desde SQLite.
-2. Descarga precios diarios por lotes desde Yahoo Finance.
-3. Usa Tiingo como respaldo para tickers sin datos en Yahoo.
-4. Guarda precios, cambios diarios y metadatos en SQLite.
-5. Exporta `data/market_current.csv` y `data/market_history.csv`.
-6. Sincroniza el dashboard de Google Sheets.
+1. Ejecuta el pipeline de precios, `market_cap` y metadatos en SQLite, exportando `data/market_current.csv` (sin reescribir `data/market_history.csv` por defecto).
+2. Verifica y actualiza precios objetivo de analistas (programado cada 15 días).
+3. Verifica y actualiza métricas de dividendos (programado cada 7 días).
+4. Sincroniza `Market_Current` en Google Sheets.
+5. Exporta Analyst Targets, Posiciones y Dividendos a Google Sheets.
 
 También puedes usar el script de Windows:
 
@@ -60,17 +58,23 @@ También puedes usar el script de Windows:
 .\run_daily_update.ps1
 ```
 
-## Objetivos de analistas
+Para exportar el histórico completo bajo demanda desde código:
 
-Para actualizar los objetivos de analistas:
+```python
+export_current(conn, export_history=True)
+```
+
+## Objetivos de analistas y dividendos
+
+Para actualizar los objetivos de analistas de forma independiente:
 
 ```powershell
 python -m src.analyst_targets
 ```
 
-Los resultados se guardan en la tabla `analyst_price_targets` de SQLite y pueden exportarse a Google Sheets. Esta actualización puede ejecutarse semanalmente; no es necesario hacerlo cada día.
+Los resultados se guardan en `analyst_price_targets` en SQLite y se sincronizan con Google Sheets junto con las métricas de dividendos y posiciones.
 
-## Gestión de tickers
+## Gestión de tickers y universo S&P 500
 
 Para administrar instrumentos activos e inactivos:
 
@@ -78,35 +82,40 @@ Para administrar instrumentos activos e inactivos:
 streamlit run src/ticker_manager.py
 ```
 
-Desactivar un ticker establece `is_active = 0`; conserva su histórico en SQLite y evita que participe en las siguientes actualizaciones diarias.
+Desactivar un ticker establece `is_active = 0`; conserva su histórico en SQLite y evita que participe en las siguientes actualizaciones diarias. Para poblar o actualizar constituyentes del S&P 500 se cuenta con `src/seed_sp500_instruments.py` y el script auxiliar `scripts/componentes_sp500.py`.
 
 ## Estructura
 
-- `src/pipeline.py`: obtención, procesamiento, almacenamiento y exportación de datos.
-- `src/yahoo_prices.py`: descarga por lotes y extracción de precios desde Yahoo Finance.
-- `src/analyst_targets.py`: actualización de objetivos y recomendaciones de analistas.
-- `src/sheets_sync.py`: sincronización con Google Sheets.
-- `src/ticker_manager.py`: interfaz Streamlit para administrar tickers.
-- `src/daily_update.py`: orquesta la actualización diaria y la sincronización.
-- `scripts/update_daily.py`: punto de entrada alternativo.
-- `tests/`: pruebas unitarias de base de datos, actualización diaria y sincronización.
+- `src/market_pipeline.py`: obtención, procesamiento, `market_cap`, almacenamiento en SQLite y exportación (`market_current.csv` y `market_history.csv` opt-in).
+- `src/yahoo_client.py`: descarga y consulta de precios y metadatos desde Yahoo Finance.
+- `src/seed_sp500_instruments.py`: carga y actualización de instrumentos del S&P 500.
+- `src/analyst_targets.py` y `src/cli_targets.py`: actualización y CLI de objetivos de analistas.
+- `src/dividend_metrics.py`: cálculo y actualización de métricas de dividendos.
+- `src/sync_market_sheets.py`, `src/sync_targets_sheet.py` y `src/sync_positions_sheet.py`: sincronización con Google Sheets.
+- `src/ticker_balance.py` y `src/visor_balance.py`: consulta y visualización de balances/posiciones por ticker.
+- `src/ticker_manager.py` y `src/ticker_manager_app.py`: interfaz Streamlit para administrar tickers.
+- `src/daily_update.py`: orquesta las 5 etapas de actualización diaria y sincronización.
+- `scripts/componentes_sp500.py`: extracción y exportación de componentes del S&P 500.
+- `tests/`: pruebas unitarias activas (`test_database.py`, `test_daily_update.py`, `test_sheets_sync.py`) y pruebas heredadas aisladas en `tests/legacy/`.
 - `data/`: base SQLite y exportaciones CSV locales; no se publica en GitHub.
 
 ## Pruebas
 
+Ejecuta las pruebas activas del proyecto con el intérprete del entorno virtual:
+
 ```powershell
-python -m unittest discover -s tests -p "test_*.py" -v
+.\.venv\Scripts\python.exe -m unittest tests/test_database.py tests/test_daily_update.py tests/test_sheets_sync.py -v
 ```
 
-Las pruebas usan mocks para Tiingo y no requieren conexión a Internet ni consumen cuota de API.
+Las pruebas usan mocks para servicios externos y no requieren conexión a Internet ni consumen cuota de API. Las pruebas antiguas de portafolio e ingresos se encuentran en `tests/legacy/`.
 
-## Estado
+## Estado y curso actual
 
-- [x] Pipeline de precios con Yahoo Finance como fuente principal.
-- [x] Respaldo con Tiingo y control de límites.
-- [x] Almacenamiento histórico en SQLite.
-- [x] Sincronización con Google Sheets.
-- [x] Gestión de tickers activos e inactivos.
-- [x] Objetivos de analistas desde Yahoo Finance.
+- [x] Pipeline de precios, `market_cap` y metadatos con Yahoo Finance (`yfinance`) y respaldo en Tiingo.
+- [x] Identificación de S&P 500 (`sp500` / `universe`) en `data/market_current.csv` y sincronización con `Market_Current` en Google Sheets.
+- [x] Exportación opt-in de `data/market_history.csv` (`export_history=False` por defecto en `export_current`).
+- [x] Flujo diario en 5 etapas incluyendo objetivos de analistas, métricas de dividendos, posiciones y Google Sheets.
+- [x] Limpieza de pruebas heredadas (`tests/legacy/`) y suite activa de mercado verificada (20 pruebas en verde).
+- [ ] Ampliar cobertura de pruebas unitarias a `seed_sp500_instruments.py`, `ticker_balance.py` y `visor_balance.py`.
 - [ ] Descarga de fundamentales desde Alpha Vantage.
 - [ ] Integración continua con GitHub Actions.
