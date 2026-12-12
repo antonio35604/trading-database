@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import os
 import sqlite3
@@ -204,6 +204,21 @@ def should_refresh_metadata(conn: sqlite3.Connection, ticker: str) -> bool:
         return True
 
 
+def fetch_fast_market_cap(yf_ticker: str) -> float | None:
+    import yfinance as yf
+
+    try:
+        fast_info = yf.Ticker(yf_ticker).fast_info
+        cap = None
+        if fast_info is not None:
+            cap = fast_info.get("market_cap") if hasattr(fast_info, "get") else getattr(fast_info, "market_cap", None)
+        if cap is not None and float(cap) > 0:
+            return float(cap)
+    except Exception:
+        pass
+    return None
+
+
 def update_market_cap(
     conn: sqlite3.Connection, ticker: str, trade_date: str, market_cap
 ) -> None:
@@ -358,9 +373,33 @@ def validate_with_yfinance(
 
 
 def export_current(conn: sqlite3.Connection) -> None:
-    current_query = """
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(instruments)").fetchall()}
+    has_sp500 = "is_sp500" in cols
+    has_universe = "universe" in cols
+    has_yf = "ticker_yf" in cols
+
+    sp500_expr = (
+        "CASE WHEN COALESCE(i.is_sp500, 0) = 1 THEN 'S?' ELSE 'No' END AS sp500,"
+        if has_sp500
+        else "'No' AS sp500,"
+    )
+    universe_expr = (
+        "COALESCE(i.universe, CASE WHEN COALESCE(i.is_sp500, 0) = 1 THEN 'SP500' ELSE 'CUSTOM' END) AS universe,"
+        if has_universe
+        else "'CUSTOM' AS universe,"
+    )
+    yf_expr = (
+        "COALESCE(NULLIF(TRIM(i.ticker_yf), ''), REPLACE(i.ticker, '.', '-')) AS yf_symbol,"
+        if has_yf
+        else "REPLACE(i.ticker, '.', '-') AS yf_symbol,"
+    )
+
+    current_query = f"""
         SELECT
             m.ticker,
+            {sp500_expr}
+            {universe_expr}
+            {yf_expr}
             i.name,
             i.exchange,
             i.sector,
@@ -375,7 +414,18 @@ def export_current(conn: sqlite3.Connection) -> None:
             m.volume,
             m.daily_change,
             m.daily_change_pct,
-            m.market_cap,
+            COALESCE(
+                NULLIF(m.market_cap, 0),
+                (
+                    SELECT prev.market_cap
+                    FROM market_daily AS prev
+                    WHERE prev.ticker = m.ticker
+                      AND prev.market_cap IS NOT NULL
+                      AND prev.market_cap > 0
+                    ORDER BY prev.trade_date DESC
+                    LIMIT 1
+                )
+            ) AS market_cap,
             m.source,
             m.downloaded_at
         FROM market_daily AS m
@@ -388,10 +438,27 @@ def export_current(conn: sqlite3.Connection) -> None:
         ) AS latest
           ON latest.ticker = m.ticker
          AND latest.trade_date = m.trade_date
+        WHERE COALESCE(i.is_active, 1) = 1
         ORDER BY m.ticker;
     """
 
     current_df = pd.read_sql_query(current_query, conn)
+
+    if not current_df.empty:
+        missing_mask = current_df["market_cap"].isna() | (current_df["market_cap"] <= 0)
+        for idx in current_df.index[missing_mask]:
+            tk = str(current_df.at[idx, "ticker"])
+            yf_tk = str(current_df.at[idx, "yf_symbol"] or tk.replace(".", "-"))
+            t_date = str(current_df.at[idx, "trade_date"])
+            cap = fetch_fast_market_cap(yf_tk)
+            if cap is not None and cap > 0:
+                current_df.at[idx, "market_cap"] = cap
+                update_market_cap(conn, tk, t_date, cap)
+        conn.commit()
+
+    if "yf_symbol" in current_df.columns:
+        current_df = current_df.drop(columns=["yf_symbol"])
+
     current_df.to_csv(DATA_DIR / "market_current.csv", index=False)
 
     history_query = """
