@@ -420,6 +420,120 @@ def validate_with_yfinance(
         return f"error validación: {exc}"
 
 
+def _attach_52w_and_performance(
+    conn: sqlite3.Connection, current_df: pd.DataFrame
+) -> pd.DataFrame:
+    if current_df.empty:
+        return current_df
+
+    min_needed_date = (
+        datetime.strptime(str(current_df["trade_date"].max())[:10], "%Y-%m-%d")
+        - timedelta(days=1850)
+    ).strftime("%Y-%m-%d")
+
+    hist_df = pd.read_sql_query(
+        """
+        SELECT
+            ticker,
+            trade_date,
+            COALESCE(high, close) AS high_val,
+            COALESCE(low, close) AS low_val,
+            close AS close_val,
+            COALESCE(adj_close, close) AS adj_val
+        FROM market_daily
+        WHERE trade_date >= ?
+          AND close IS NOT NULL
+        ORDER BY ticker, trade_date
+        """,
+        conn,
+        params=(min_needed_date,),
+    )
+
+    if hist_df.empty:
+        return current_df
+
+    hist_df["dt"] = pd.to_datetime(hist_df["trade_date"])
+
+    lookbacks = {
+        "perf_1w": timedelta(days=7),
+        "perf_1m": timedelta(days=31),
+        "perf_3m": timedelta(days=92),
+        "perf_1y": timedelta(days=365),
+        "perf_5y": timedelta(days=1826),
+    }
+
+    by_ticker = {tk: grp.reset_index(drop=True) for tk, grp in hist_df.groupby("ticker", sort=False)}
+
+    new_cols: dict[str, list] = {
+        "high_52w": [],
+        "low_52w": [],
+        "pct_from_52w_high": [],
+        "pct_from_52w_low": [],
+        "perf_1w": [],
+        "perf_1m": [],
+        "perf_3m": [],
+        "perf_1y": [],
+        "perf_5y": [],
+    }
+
+    for _, row in current_df.iterrows():
+        tk = str(row["ticker"])
+        ref_dt = pd.to_datetime(str(row["trade_date"])[:10])
+        close_now = row.get("close")
+        grp = by_ticker.get(tk)
+
+        if grp is None or grp.empty:
+            for k in new_cols:
+                new_cols[k].append(None)
+            continue
+
+        sub = grp[grp["dt"] <= ref_dt]
+        if sub.empty:
+            for k in new_cols:
+                new_cols[k].append(None)
+            continue
+
+        w52 = sub[sub["dt"] >= (ref_dt - timedelta(days=365))]
+        h52 = float(w52["high_val"].max()) if not w52.empty and w52["high_val"].notna().any() else None
+        l52 = float(w52["low_val"].min()) if not w52.empty and w52["low_val"].notna().any() else None
+
+        new_cols["high_52w"].append(round(h52, 4) if h52 is not None else None)
+        new_cols["low_52w"].append(round(l52, 4) if l52 is not None else None)
+
+        if close_now is not None and pd.notna(close_now):
+            c_now = float(close_now)
+            new_cols["pct_from_52w_high"].append(
+                round(((c_now - h52) / h52) * 100.0, 2) if (h52 and h52 > 0) else None
+            )
+            new_cols["pct_from_52w_low"].append(
+                round(((c_now - l52) / l52) * 100.0, 2) if (l52 and l52 > 0) else None
+            )
+        else:
+            new_cols["pct_from_52w_high"].append(None)
+            new_cols["pct_from_52w_low"].append(None)
+
+        adj_now_series = sub["adj_val"].dropna()
+        adj_now = float(adj_now_series.iloc[-1]) if not adj_now_series.empty else None
+
+        for col_name, delta in lookbacks.items():
+            target_dt = ref_dt - delta
+            past_sub = sub[sub["dt"] <= target_dt]
+            past_adj_series = past_sub["adj_val"].dropna() if not past_sub.empty else pd.Series(dtype=float)
+            if adj_now is not None and not past_adj_series.empty:
+                adj_past = float(past_adj_series.iloc[-1])
+                if adj_past > 0:
+                    new_cols[col_name].append(round(((adj_now / adj_past) - 1.0) * 100.0, 2))
+                else:
+                    new_cols[col_name].append(None)
+            else:
+                new_cols[col_name].append(None)
+
+    for col_name, values in new_cols.items():
+        current_df[col_name] = values
+
+    return current_df
+
+
 def export_current(conn: sqlite3.Connection, export_history: bool = False) -> None:
     cols = {r[1] for r in conn.execute("PRAGMA table_info(instruments)").fetchall()}
     has_sp500 = "is_sp500" in cols
@@ -507,6 +621,7 @@ def export_current(conn: sqlite3.Connection, export_history: bool = False) -> No
     if "yf_symbol" in current_df.columns:
         current_df = current_df.drop(columns=["yf_symbol"])
 
+    current_df = _attach_52w_and_performance(conn, current_df)
     current_df.to_csv(DATA_DIR / "market_current.csv", index=False)
 
     if export_history:
