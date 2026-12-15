@@ -234,6 +234,53 @@ def update_market_cap(
     )
 
 
+def _yahoo_has_unclosed_latest_date(
+    yahoo_data: pd.DataFrame | None,
+    yf_symbol: str,
+    yf_rows: list[dict],
+) -> bool:
+    if yahoo_data is None or yahoo_data.empty:
+        return True
+    try:
+        if yf_symbol not in yahoo_data.columns.get_level_values(0):
+            return True
+        ticker_df = yahoo_data[yf_symbol].dropna(how="all")
+        if ticker_df.empty:
+            return True
+        latest_yf_date = ticker_df.index[-1].strftime("%Y-%m-%d")
+        if not yf_rows:
+            return True
+        last_valid_date = str(yf_rows[-1]["date"])[:10]
+        return latest_yf_date > last_valid_date
+    except Exception:
+        return not yf_rows
+
+
+class TiingoRateLimitError(RuntimeError):
+    pass
+
+
+def _get_open_position_tickers(conn: sqlite3.Connection) -> set[str]:
+    try:
+        rows = conn.execute(
+            """
+            SELECT ticker,
+                   SUM(CASE
+                       WHEN movement_type IN ('BUY', 'SPLIT_IN', 'CORP_ACTION_IN') THEN COALESCE(quantity_nanos, 0)
+                       WHEN movement_type IN ('SELL', 'SPLIT_OUT', 'CORP_ACTION_OUT') THEN -COALESCE(quantity_nanos, 0)
+                       ELSE 0
+                   END) AS net_nanos
+            FROM movements
+            WHERE status = 'active' AND ticker IS NOT NULL
+            GROUP BY ticker
+            HAVING net_nanos > 0
+            """
+        ).fetchall()
+        return {str(r[0]).upper().strip() for r in rows}
+    except Exception:
+        return set()
+
+
 def tiingo_prices(ticker: str) -> list[dict]:
     if not TOKEN:
         raise RuntimeError("Falta TIINGO_API_TOKEN en .env")
@@ -263,7 +310,7 @@ def tiingo_prices(ticker: str) -> list[dict]:
                 f"Tiingo mantiene el límite para {ticker}. "
                 f"Retry-After={retry_after or 'no indicado'}"
             )
-            raise RuntimeError(message) from exc
+            raise TiingoRateLimitError(message) from exc
         raise
 
     rows = response.json()
@@ -362,7 +409,8 @@ def validate_with_yfinance(
         if data.empty:
             return "sin datos yfinance"
 
-        latest = float(data["Close"].iloc[-1].squeeze())
+        closes = data["Close"].dropna()
+        latest = float(closes.iloc[-1].squeeze())
         source_close = float(price_row["close"])
         difference_pct = abs(latest - source_close) / source_close * 100
 
@@ -544,6 +592,10 @@ def run() -> None:
             print(f"Yahoo Finance falló: {exc}")
             yahoo_data = None
 
+        tiingo_blocked = False
+        fallback_scope = os.getenv("TIINGO_FALLBACK_SCOPE", "all").strip().lower()
+        open_tickers = _get_open_position_tickers(conn) if fallback_scope == "positions" else set()
+
         for ticker in tickers:
             yf_symbol = yf_map.get(ticker, ticker)
             try:
@@ -554,16 +606,30 @@ def run() -> None:
                     metadata = fetch_yfinance_metadata(yf_symbol)
                     save_metadata(conn, ticker, metadata)
 
-                rows = []
+                yf_rows = []
                 if yahoo_data is not None:
-                    rows = extract_ticker_rows(yahoo_data, yf_symbol)
+                    yf_rows = extract_ticker_rows(yahoo_data, yf_symbol)
 
-                if rows:
+                yahoo_usable = bool(yf_rows) and not _yahoo_has_unclosed_latest_date(
+                    yahoo_data, yf_symbol, yf_rows
+                )
+                allow_tiingo = (fallback_scope != "positions") or (ticker.upper() in open_tickers)
+
+                if yahoo_usable or tiingo_blocked or not allow_tiingo:
+                    rows = yf_rows
                     source = "yfinance"
                 else:
                     print(f"{ticker}: usando respaldo Tiingo...")
-                    rows = tiingo_prices(ticker)
-                    source = "tiingo"
+                    try:
+                        rows = tiingo_prices(ticker)
+                        source = "tiingo"
+                    except TiingoRateLimitError:
+                        tiingo_blocked = True
+                        if yf_rows:
+                            rows = yf_rows
+                            source = "yfinance"
+                        else:
+                            raise
 
                 if not rows:
                     raise ValueError("No se obtuvieron precios")
