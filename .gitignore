@@ -8,6 +8,7 @@ data/*.db
 data/*.db-*
 data/*.csv
 data/private/
+data/screeners/
 *.pine
 
 .vscode/*

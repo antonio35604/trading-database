@@ -13,7 +13,6 @@ from src.sync_market_sheets import run_sync as sync_market_tabs
 from src.sync_positions_sheet import export_to_google_sheets as export_positions_sheet
 from src.sync_targets_sheet import export_to_google_sheets as export_targets_sheet
 from src.sync_ticker_summary_sheet import export_to_google_sheets as export_ticker_summary_sheet
-from scripts.screener_entradas import main as run_screener_entradas
 from src.sync_screener_sheet import export_to_google_sheets as export_screener_sheet
 
 
@@ -35,7 +34,7 @@ def run_daily_update(
     print("4/5 Sincronizando Market_Current en Google Sheets...")
     sync_result = sync_market_tabs()
 
-    print("5/5 Exportando Analyst Targets, Posiciones y Dividendos a Google Sheets...")
+    print("5/5 Exportando Analyst Targets, Posiciones, Dividendos, Resumen_Tickers y Screener_Entradas a Google Sheets...")
     export_targets_sheet()
     export_positions_sheet()
     export_dividends_to_sheets()

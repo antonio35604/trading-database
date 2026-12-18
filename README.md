@@ -50,12 +50,12 @@ El flujo de actualización diaria ejecuta 5 etapas:
 2. Verifica y actualiza precios objetivo de analistas (programado cada 15 días).
 3. Verifica y actualiza métricas de dividendos (programado cada 7 días).
 4. Sincroniza `Market_Current` en Google Sheets.
-5. Exporta Analyst Targets, Posiciones y Dividendos a Google Sheets.
+5. Exporta Analyst Targets, Posiciones, Dividendos, Resumen_Tickers y Screener_Entradas a Google Sheets.
 
 También puedes usar el script de Windows:
 
 ```powershell
-.\run_daily_update.ps1
+.\scripts\run_daily_update.ps1
 ```
 
 Para exportar el histórico completo bajo demanda desde código:
@@ -91,11 +91,14 @@ Desactivar un ticker establece `is_active = 0`; conserva su histórico en SQLite
 - `src/seed_sp500_instruments.py`: carga y actualización de instrumentos del S&P 500.
 - `src/analyst_targets.py` y `src/cli_targets.py`: actualización y CLI de objetivos de analistas.
 - `src/dividend_metrics.py`: cálculo y actualización de métricas de dividendos.
-- `src/sync_market_sheets.py`, `src/sync_targets_sheet.py` y `src/sync_positions_sheet.py`: sincronización con Google Sheets.
+- `src/sync_market_sheets.py`, `src/sync_targets_sheet.py`, `src/sync_positions_sheet.py`, `src/sync_ticker_summary_sheet.py` y `src/sync_screener_sheet.py`: sincronización con Google Sheets.
 - `src/ticker_balance.py` y `src/visor_balance.py`: consulta y visualización de balances/posiciones por ticker.
 - `src/ticker_manager.py` y `src/ticker_manager_app.py`: interfaz Streamlit para administrar tickers.
 - `src/daily_update.py`: orquesta las 5 etapas de actualización diaria y sincronización.
 - `scripts/componentes_sp500.py`: extracción y exportación de componentes del S&P 500.
+- `scripts/screener_entradas.py`: genera candidatos (`A_PULLBACK`, `B_REBOTE_NUEVO`, `C_CARTERA_REVISAR`) desde `market_current.csv` e `instruments`.
+- `scripts/backfill_history.py`: descarga histórica por lotes en `market_daily`.
+- `scripts/run_daily_update.ps1`: lanzador en PowerShell para la ejecución diaria con logs y rotación de 30 días.
 - `tests/`: pruebas unitarias activas (`test_database.py`, `test_daily_update.py`, `test_sheets_sync.py`) y pruebas heredadas aisladas en `tests/legacy/`.
 - `data/`: base SQLite y exportaciones CSV locales; no se publica en GitHub.
 
