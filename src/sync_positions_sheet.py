@@ -1,29 +1,12 @@
 from __future__ import annotations
 
-import os
 import re
 import sqlite3
-from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
-from pathlib import Path
-
-import gspread
-from dotenv import load_dotenv
 
 from src.market_pipeline import DB_PATH
+from src.sheets_client import utc_now, write_table
 
-
-SRC_DIR = Path(__file__).resolve().parent
-ROOT_DIR = SRC_DIR.parent
-
-try:
-    load_dotenv(ROOT_DIR / ".env")
-    if not os.getenv("GOOGLE_SPREADSHEET_ID"):
-        load_dotenv(SRC_DIR / ".env")
-except PermissionError:
-    pass
-
-SPREADSHEET_ID = os.getenv("GOOGLE_SPREADSHEET_ID")
 TARGET_WORKSHEET = "Posiciones"
 
 NANOS_PER_UNIT = Decimal("1000000000")
@@ -51,17 +34,6 @@ _TIME_RE = re.compile(
     r"^\s*(\d{1,2}):(\d{2})(?::(\d{2}(?:\.\d+)?))?\s*(a\.?\s*m\.?|p\.?\s*m\.?|am|pm)?",
     re.IGNORECASE,
 )
-
-
-def utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
-def _resolve_credentials_path() -> Path | None:
-    for candidate in (ROOT_DIR / "credentials.json", SRC_DIR / "credentials.json"):
-        if candidate.exists():
-            return candidate
-    return None
 
 
 def _to_decimal(val: object, default: Decimal | None = None) -> Decimal | None:
@@ -368,40 +340,18 @@ def fetch_positions() -> list[list[str]]:
 
 
 def export_to_google_sheets() -> None:
-    if not SPREADSHEET_ID:
-        raise RuntimeError("Falta GOOGLE_SPREADSHEET_ID en .env")
-
     rows = fetch_positions()
 
     if not rows:
         print("No hay posiciones abiertas para exportar.")
         return
 
-    credentials_path = _resolve_credentials_path()
-
-    if credentials_path is None:
-        raise FileNotFoundError(
-            f"credentials.json no existe en {ROOT_DIR}. "
-            "Colócalo en la raíz del proyecto y no lo subas a GitHub."
-        )
-
-    gc = gspread.service_account(filename=str(credentials_path))
-    spreadsheet = gc.open_by_key(SPREADSHEET_ID)
-
-    try:
-        worksheet = spreadsheet.worksheet(TARGET_WORKSHEET)
-    except gspread.WorksheetNotFound:
-        worksheet = spreadsheet.add_worksheet(
-            title=TARGET_WORKSHEET,
-            rows=len(rows) + 10,
-            cols=len(HEADERS) + 2,
-        )
-
-    worksheet.clear()
-    worksheet.update(
-        range_name="A1",
-        values=[HEADERS] + rows,
-        value_input_option="USER_ENTERED",
+    write_table(
+        TARGET_WORKSHEET,
+        HEADERS,
+        rows,
+        extra_rows=10,
+        extra_cols=2,
     )
 
     print(
