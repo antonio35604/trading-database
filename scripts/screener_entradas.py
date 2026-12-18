@@ -34,9 +34,9 @@ NUMERIC_COLS = [
 ]
 
 OUTPUT_COLS = [
+    "ticker",
     "setup",
     "trade_date",
-    "ticker",
     "sector",
     "hq_location",
     "in_portfolio",

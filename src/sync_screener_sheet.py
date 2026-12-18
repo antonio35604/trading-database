@@ -71,6 +71,9 @@ def export_to_google_sheets(csv_path: Path | None = None) -> None:
         print(f"El archivo {target_csv.name} esta vacio; se omite exportacion.")
         return
 
+    if "ticker" in df.columns:
+        ordered = ["ticker"] + [c for c in df.columns if c != "ticker"]
+        df = df[ordered]
     df["Actualizado"] = utc_now()
     headers = list(df.columns)
     rows = [
