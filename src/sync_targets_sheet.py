@@ -14,9 +14,12 @@ from src.market_pipeline import DB_PATH
 SRC_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SRC_DIR.parent
 
-load_dotenv(ROOT_DIR / ".env")
-if not os.getenv("GOOGLE_SPREADSHEET_ID"):
-    load_dotenv(SRC_DIR / ".env")
+try:
+    load_dotenv(ROOT_DIR / ".env")
+    if not os.getenv("GOOGLE_SPREADSHEET_ID"):
+        load_dotenv(SRC_DIR / ".env")
+except PermissionError:
+    pass
 
 SPREADSHEET_ID = os.getenv("GOOGLE_SPREADSHEET_ID")
 TARGET_WORKSHEET = "Analyst Targets"
@@ -85,13 +88,25 @@ def _resolve_credentials_path() -> Path | None:
 
 def fetch_targets() -> list[list]:
     conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(QUERY)
+        rows = cursor.fetchall()
+    finally:
+        conn.close()
 
-    cursor.execute(QUERY)
-    rows = cursor.fetchall()
-    conn.close()
-
-    return [[str(value) if value is not None else "" for value in row] for row in rows]
+    formatted: list[list] = []
+    for row in rows:
+        out_row = []
+        for value in row:
+            if value is None:
+                out_row.append("")
+            elif isinstance(value, (int, float)):
+                out_row.append(value)
+            else:
+                out_row.append(str(value))
+        formatted.append(out_row)
+    return formatted
 
 
 def export_to_google_sheets() -> None:
@@ -128,6 +143,7 @@ def export_to_google_sheets() -> None:
     worksheet.update(
         range_name="A1",
         values=[HEADERS] + rows,
+        value_input_option="USER_ENTERED",
     )
 
     print(

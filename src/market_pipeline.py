@@ -20,7 +20,10 @@ DATA_DIR = BASE_DIR / "data"
 DB_PATH = DATA_DIR / "trading.db"
 DATA_DIR.mkdir(exist_ok=True)
 
-load_dotenv(BASE_DIR / ".env")
+try:
+    load_dotenv(BASE_DIR / ".env")
+except PermissionError:
+    pass
 TOKEN = os.getenv("TIINGO_API_TOKEN", "").strip()
 TICKERS = [x.strip().upper() for x in os.getenv("TICKERS", "").split(",") if x.strip()]
 VALIDATE = os.getenv("VALIDATE_WITH_YFINANCE", "true").lower() == "true"
@@ -557,7 +560,7 @@ def export_current(conn: sqlite3.Connection, export_history: bool = False) -> No
     has_yf = "ticker_yf" in cols
 
     sp500_expr = (
-        "CASE WHEN COALESCE(i.is_sp500, 0) = 1 THEN 'S?' ELSE 'No' END AS sp500,"
+        "CASE WHEN COALESCE(i.is_sp500, 0) = 1 THEN 'Sí' ELSE 'No' END AS sp500,"
         if has_sp500
         else "'No' AS sp500,"
     )

@@ -15,7 +15,10 @@ from src.market_pipeline import DB_PATH
 
 BASE_DIR = Path(__file__).resolve().parents[1]
 
-load_dotenv(BASE_DIR / ".env")
+try:
+    load_dotenv(BASE_DIR / ".env")
+except PermissionError:
+    pass
 
 YAHOO_DELAY_SECONDS = float(os.getenv("YAHOO_DELAY_SECONDS", "1.0"))
 TARGET_REFRESH_DAYS = int(os.getenv("TARGET_REFRESH_DAYS", "15"))

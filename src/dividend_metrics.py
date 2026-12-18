@@ -17,7 +17,10 @@ from googleapiclient.discovery import build
 
 from src.market_pipeline import connect, initialize_db
 
-load_dotenv(ROOT_DIR / ".env")
+try:
+    load_dotenv(ROOT_DIR / ".env")
+except PermissionError:
+    pass
 DIVIDEND_REFRESH_DAYS = 7
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 CREDENTIALS_PATH = ROOT_DIR / "credentials.json"

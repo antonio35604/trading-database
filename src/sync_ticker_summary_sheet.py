@@ -14,9 +14,12 @@ from src.market_pipeline import DB_PATH
 SRC_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SRC_DIR.parent
 
-load_dotenv(ROOT_DIR / ".env")
-if not os.getenv("GOOGLE_SPREADSHEET_ID"):
-    load_dotenv(SRC_DIR / ".env")
+try:
+    load_dotenv(ROOT_DIR / ".env")
+    if not os.getenv("GOOGLE_SPREADSHEET_ID"):
+        load_dotenv(SRC_DIR / ".env")
+except PermissionError:
+    pass
 
 SPREADSHEET_ID = os.getenv("GOOGLE_SPREADSHEET_ID")
 TARGET_WORKSHEET = "Resumen_Tickers"
