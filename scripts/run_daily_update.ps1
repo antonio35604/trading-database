@@ -8,14 +8,15 @@ $LogFile    = "$LogDir\daily_update_$(Get-Date -Format 'yyyyMMdd').log"
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 Set-Location $ProjectDir
 
-# Asegura salida UTF-8 en Python sin consola interactiva
+# Asegura salida UTF-8 y sin buffer en Python para mostrar progreso en vivo
 $env:PYTHONIOENCODING = "utf-8"
 $env:PYTHONUTF8 = "1"
+$env:PYTHONUNBUFFERED = "1"
 
 $StartStamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
-"=== [$StartStamp] Inicio de daily_update ===" | Out-File -FilePath $LogFile -Append -Encoding utf8
+"=== [$StartStamp] Inicio de daily_update ===" | Tee-Object -FilePath $LogFile -Append
 
-& $Python -m src.daily_update 2>&1 | Out-File -FilePath $LogFile -Append -Encoding utf8
+& $Python -u -m src.daily_update 2>&1 | Tee-Object -FilePath $LogFile -Append
 $ExitCode = $LASTEXITCODE
 
 $EndStamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"

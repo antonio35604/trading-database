@@ -410,10 +410,26 @@ def validate_with_yfinance(
             return "sin datos yfinance"
 
         closes = data["Close"].dropna()
-        latest = float(closes.iloc[-1].squeeze())
-        source_close = float(price_row["close"])
-        difference_pct = abs(latest - source_close) / source_close * 100
+        if closes.empty:
+            return "sin datos yfinance"
 
+        target_date = str(price_row.get("date", ""))[:10]
+        if target_date:
+            close_dates = pd.to_datetime(closes.index).strftime("%Y-%m-%d")
+            matched = closes.loc[close_dates == target_date]
+            if matched.empty:
+                return f"sin cierre yfinance para {target_date}"
+            ref_close = float(matched.iloc[-1].squeeze())
+        else:
+            ref_close = float(closes.iloc[-1].squeeze())
+
+        source_close = float(price_row["close"])
+        if source_close == 0:
+            return "error validación: cierre fuente igual a 0"
+        difference_pct = abs(ref_close - source_close) / source_close * 100
+
+        if target_date:
+            return f"ok ({target_date}); diferencia cierre={difference_pct:.4f}%"
         return f"ok; diferencia cierre={difference_pct:.4f}%"
 
     except Exception as exc:
