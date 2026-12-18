@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import argparse
 
@@ -12,6 +12,7 @@ from src.market_pipeline import run as run_market_pipeline
 from src.sync_market_sheets import run_sync as sync_market_tabs
 from src.sync_positions_sheet import export_to_google_sheets as export_positions_sheet
 from src.sync_targets_sheet import export_to_google_sheets as export_targets_sheet
+from src.sync_ticker_summary_sheet import export_to_google_sheets as export_ticker_summary_sheet
 
 
 def run_daily_update(
@@ -36,6 +37,7 @@ def run_daily_update(
     export_targets_sheet()
     export_positions_sheet()
     export_dividends_to_sheets()
+    export_ticker_summary_sheet()
 
     if sync_result.get("updated"):
         rows = sync_result.get("rows", 0)

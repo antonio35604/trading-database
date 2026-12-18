@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import csv
 import os
@@ -246,9 +246,16 @@ def sync_market_current_tab(
     if len(reader) <= 1:
         return {"updated": False, "reason": "market_current.csv está vacío"}
 
+    col_count = len(reader[0])
+    last_col = ""
+    n = col_count
+    while n > 0:
+        n, rem = divmod(n - 1, 26)
+        last_col = chr(65 + rem) + last_col
+
     service.spreadsheets().values().clear(
         spreadsheetId=spreadsheet_id,
-        range=f"{tab_name}!A:Z",
+        range=f"{tab_name}!A:{last_col}",
     ).execute()
 
     service.spreadsheets().values().update(

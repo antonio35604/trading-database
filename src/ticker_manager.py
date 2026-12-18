@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import sqlite3
 import sys
@@ -88,6 +88,7 @@ def list_instruments(
                 exchange,
                 sector,
                 industry,
+                hq_location,
                 asset_type,
                 currency,
                 is_sp500,
@@ -109,6 +110,7 @@ def list_instruments(
             "exchange",
             "sector",
             "industry",
+            "hq_location",
             "asset_type",
             "currency",
             "is_sp500",
@@ -128,6 +130,7 @@ def add_or_reactivate_ticker(
     sector: str = "",
     asset_type: str = "stock",
     ticker_yf: str = "",
+    hq_location: str = "",
 ) -> tuple[bool, str]:
     ticker = normalize_ticker(ticker)
     validation_error = validate_ticker_format(ticker)
@@ -137,6 +140,7 @@ def add_or_reactivate_ticker(
 
     clean_name = name.strip() or ticker
     clean_sector = sector.strip() or None
+    clean_hq = hq_location.strip() or None
     clean_asset = (asset_type or "stock").strip().lower() or "stock"
     clean_yf = normalize_ticker(ticker_yf) if ticker_yf.strip() else ticker.replace(".", "-")
 
@@ -157,6 +161,7 @@ def add_or_reactivate_ticker(
                 SET is_active = 1,
                     name = CASE WHEN ? != ? THEN ? ELSE name END,
                     sector = COALESCE(?, sector),
+                    hq_location = COALESCE(?, hq_location),
                     asset_type = COALESCE(?, asset_type),
                     ticker_yf = COALESCE(?, ticker_yf),
                     updated_at = ?
@@ -167,6 +172,7 @@ def add_or_reactivate_ticker(
                     ticker,
                     clean_name,
                     clean_sector,
+                    clean_hq,
                     clean_asset,
                     clean_yf,
                     timestamp,
@@ -189,6 +195,7 @@ def add_or_reactivate_ticker(
                 exchange,
                 sector,
                 industry,
+                hq_location,
                 asset_type,
                 currency,
                 is_active,
@@ -198,12 +205,13 @@ def add_or_reactivate_ticker(
                 is_sp500,
                 universe
             )
-            VALUES (?, ?, NULL, ?, NULL, ?, 'USD', 1, ?, ?, ?, 0, 'CUSTOM')
+            VALUES (?, ?, NULL, ?, NULL, ?, ?, 'USD', 1, ?, ?, ?, 0, 'CUSTOM')
             """,
             (
                 ticker,
                 clean_name,
                 clean_sector,
+                clean_hq,
                 clean_asset,
                 timestamp,
                 timestamp,
@@ -317,6 +325,10 @@ with left_column:
             "Sector (opcional)",
             placeholder="Ejemplo: Industrials",
         )
+        hq_input = st.text_input(
+            "Sede / Pa?s - hq_location (opcional)",
+            placeholder="Ejemplo: Santa Clara, California o United States",
+        )
         asset_type_input = st.selectbox(
             "Tipo de activo",
             options=["stock", "etf", "warrant", "crypto", "other"],
@@ -337,6 +349,7 @@ with left_column:
                 ticker_input,
                 name=name_input,
                 sector=sector_input,
+                hq_location=hq_input,
                 asset_type=asset_type_input,
                 ticker_yf=yf_input,
             )
@@ -417,7 +430,7 @@ with f_col_2:
         index=0,
     )
 with f_col_3:
-    search_q = st.text_input("Filtrar por ticker, nombre o sector", value="").strip().upper()
+    search_q = st.text_input("Filtrar por ticker, nombre, sector o sede", value="").strip().upper()
 
 view_df = list_instruments(active_only=show_only_active, origin_filter=origin_filter)
 if search_q and not view_df.empty:
@@ -425,6 +438,7 @@ if search_q and not view_df.empty:
         view_df["ticker"].fillna("").str.upper().str.contains(search_q, regex=False)
         | view_df["name"].fillna("").str.upper().str.contains(search_q, regex=False)
         | view_df["sector"].fillna("").str.upper().str.contains(search_q, regex=False)
+        | view_df["hq_location"].fillna("").str.upper().str.contains(search_q, regex=False)
     )
     view_df = view_df[mask]
 
