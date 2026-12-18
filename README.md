@@ -93,7 +93,7 @@ Desactivar un ticker establece `is_active = 0`; conserva su histórico en SQLite
 - `src/dividend_metrics.py`: cálculo y actualización de métricas de dividendos.
 - `src/sync_market_sheets.py`, `src/sync_targets_sheet.py`, `src/sync_positions_sheet.py`, `src/sync_ticker_summary_sheet.py` y `src/sync_screener_sheet.py`: sincronización con Google Sheets.
 - `src/ticker_balance.py` y `src/visor_balance.py`: consulta y visualización de balances/posiciones por ticker.
-- `src/ticker_manager.py` y `src/ticker_manager_app.py`: interfaz Streamlit para administrar tickers.
+- `src/ticker_manager.py`: interfaz Streamlit para administrar tickers.
 - `src/daily_update.py`: orquesta las 5 etapas de actualización diaria y sincronización.
 - `scripts/componentes_sp500.py`: extracción y exportación de componentes del S&P 500.
 - `scripts/screener_entradas.py`: genera candidatos (`A_PULLBACK`, `B_REBOTE_NUEVO`, `C_CARTERA_REVISAR`) desde `market_current.csv` e `instruments`.
