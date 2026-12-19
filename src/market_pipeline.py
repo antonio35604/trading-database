@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import os
 import sqlite3
 import time
@@ -12,7 +13,13 @@ from dotenv import load_dotenv
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from src.yahoo_client import extract_ticker_rows, fetch_yahoo_daily
+from src.yahoo_client import (
+    extract_ticker_rows,
+    extract_unclosed_daily_row,
+    fetch_yahoo_daily,
+    fetch_yahoo_intraday_closes,
+    fetch_yahoo_single,
+)
 
 
 BASE_DIR = Path(__file__).resolve().parents[1]
@@ -702,21 +709,97 @@ def get_active_tickers(conn: sqlite3.Connection) -> list[str]:
     return [tk for tk, _ in get_active_ticker_pairs(conn)]
 
 
-def run() -> None:
+def _latest_expected_trade_date() -> str:
+    try:
+        from zoneinfo import ZoneInfo
+
+        now_et = datetime.now(ZoneInfo("America/New_York"))
+    except Exception:
+        now_et = datetime.now(timezone(timedelta(hours=-5)))
+
+    d = now_et.date()
+    # Antes de las 4:15 PM ET en día hábil, el cierre esperado es el día hábil anterior.
+    if d.weekday() < 5 and (now_et.hour, now_et.minute) < (16, 15):
+        d -= timedelta(days=1)
+    while d.weekday() >= 5:
+        d -= timedelta(days=1)
+    return d.strftime("%Y-%m-%d")
+
+
+def _get_custom_tickers(conn: sqlite3.Connection) -> set[str]:
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(instruments)").fetchall()}
+    if "is_sp500" not in cols:
+        return set()
+    try:
+        rows = conn.execute(
+            "SELECT ticker FROM instruments WHERE is_active = 1 AND COALESCE(is_sp500, 0) = 0"
+        ).fetchall()
+        return {str(r[0]).upper().strip() for r in rows}
+    except Exception:
+        return set()
+
+
+def _get_latest_dates_map(conn: sqlite3.Connection) -> dict[str, str]:
+    rows = conn.execute(
+        "SELECT ticker, MAX(trade_date) FROM market_daily GROUP BY ticker"
+    ).fetchall()
+    return {str(r[0]).upper().strip(): str(r[1])[:10] for r in rows if r[1]}
+
+
+def _prioritize_pairs(
+    pairs: list[tuple[str, str]],
+    open_tickers: set[str],
+    custom_tickers: set[str],
+) -> list[tuple[str, str]]:
+    def _key(item: tuple[str, str]) -> tuple[int, str]:
+        tk = item[0].upper()
+        if tk in open_tickers:
+            return (0, tk)
+        if tk in custom_tickers:
+            return (1, tk)
+        return (2, tk)
+
+    return sorted(pairs, key=_key)
+
+
+def run(only_missing: bool = False, target_date: str | None = None) -> None:
     conn = connect()
 
     try:
         initialize_db(conn)
 
         pairs = get_active_ticker_pairs(conn)
-        tickers = [tk for tk, _ in pairs]
-        yf_map = {tk: yf_tk for tk, yf_tk in pairs}
-
-        if not tickers:
+        if not pairs:
             print("No hay tickers activos en SQLite.")
             return
 
-        print(f"Procesando {len(tickers)} tickers activos...")
+        expected_date = (target_date or _latest_expected_trade_date()).strip()[:10]
+        open_tickers = _get_open_position_tickers(conn)
+        custom_tickers = _get_custom_tickers(conn)
+
+        if only_missing:
+            latest_map = _get_latest_dates_map(conn)
+            pairs = [
+                (tk, yf_tk)
+                for tk, yf_tk in pairs
+                if latest_map.get(tk.upper(), "") < expected_date
+            ]
+            if not pairs:
+                print(f"No hay tickers pendientes para {expected_date}; todos están al día.")
+                return
+            print(
+                f"Modo --only-missing: {len(pairs)} ticker(s) pendientes para {expected_date}."
+            )
+
+        # Priorizar posiciones abiertas -> watchlist custom -> S&P 500
+        pairs = _prioritize_pairs(pairs, open_tickers, custom_tickers)
+        tickers = [tk for tk, _ in pairs]
+        yf_map = {tk: yf_tk for tk, yf_tk in pairs}
+
+        print(
+            f"Procesando {len(tickers)} tickers activos "
+            f"(fecha esperada: {expected_date} | posiciones abiertas: {len(open_tickers)})..."
+        )
 
         yahoo_symbols = sorted({yf_tk for _, yf_tk in pairs})
         try:
@@ -726,9 +809,38 @@ def run() -> None:
             print(f"Yahoo Finance falló: {exc}")
             yahoo_data = None
 
+        # Respaldo en lote desde barras 1h regulares (prepost=False) cuando 1d aún trae Close=NaN
+        missing_1d_symbols: list[str] = []
+        for tk, yf_sym in pairs:
+            pre_rows = extract_ticker_rows(yahoo_data, yf_sym) if yahoo_data is not None else []
+            pre_date = str(pre_rows[-1]["date"])[:10] if pre_rows else ""
+            if not pre_rows or pre_date < expected_date or _yahoo_has_unclosed_latest_date(yahoo_data, yf_sym, pre_rows):
+                missing_1d_symbols.append(yf_sym)
+
+        intraday_closes: dict[str, dict] = {}
+        if missing_1d_symbols:
+            print(
+                f"Yahoo 1d aún sin cierre para {len(missing_1d_symbols)} ticker(s) en {expected_date}; "
+                "obteniendo cierre regular en lote desde velas 1h..."
+            )
+            intraday_closes = fetch_yahoo_intraday_closes(
+                sorted(set(missing_1d_symbols)),
+                target_date=expected_date,
+            )
+            print(
+                f"  Respaldo Yahoo 1h obtuvo cierre regular para {len(intraday_closes)} ticker(s)."
+            )
+
         tiingo_blocked = False
         fallback_scope = os.getenv("TIINGO_FALLBACK_SCOPE", "all").strip().lower()
-        open_tickers = _get_open_position_tickers(conn) if fallback_scope == "positions" else set()
+
+        single_retries = 0
+        single_hits = 0
+        single_consecutive_misses = 0
+        single_retry_disabled = False
+        tiingo_hits = 0
+        y1d_hits = 0
+        y1h_hits = 0
 
         for ticker in tickers:
             yf_symbol = yf_map.get(ticker, ticker)
@@ -744,26 +856,80 @@ def run() -> None:
                 if yahoo_data is not None:
                     yf_rows = extract_ticker_rows(yahoo_data, yf_symbol)
 
-                yahoo_usable = bool(yf_rows) and not _yahoo_has_unclosed_latest_date(
-                    yahoo_data, yf_symbol, yf_rows
+                last_yf_date = str(yf_rows[-1]["date"])[:10] if yf_rows else ""
+                yahoo_usable = (
+                    bool(yf_rows)
+                    and last_yf_date >= expected_date
+                    and not _yahoo_has_unclosed_latest_date(yahoo_data, yf_symbol, yf_rows)
                 )
-                allow_tiingo = (fallback_scope != "positions") or (ticker.upper() in open_tickers)
 
-                if yahoo_usable or tiingo_blocked or not allow_tiingo:
+                # Reintento individual en Yahoo 1d solo si tampoco hay respaldo 1h
+                if not yahoo_usable and yf_symbol not in intraday_closes and not single_retry_disabled:
+                    single_retries += 1
+                    retry_rows = fetch_yahoo_single(yf_symbol)
+                    retry_date = str(retry_rows[-1]["date"])[:10] if retry_rows else ""
+                    if retry_rows and retry_date >= expected_date:
+                        yf_rows = retry_rows
+                        yahoo_usable = True
+                        single_hits += 1
+                        single_consecutive_misses = 0
+                    else:
+                        single_consecutive_misses += 1
+                        if retry_rows and not yf_rows:
+                            yf_rows = retry_rows
+                        if single_hits == 0 and single_consecutive_misses >= 5:
+                            single_retry_disabled = True
+                            print(
+                                "  Aviso: Yahoo 1d no devolvió cierre esperado en 5 reintentos "
+                                "individuales seguidos; se omiten reintentos restantes."
+                            )
+
+                allow_tiingo = (
+                    fallback_scope != "positions"
+                    or ticker.upper() in open_tickers
+                )
+
+                used_1h = False
+                if yahoo_usable:
                     rows = yf_rows
                     source = "yfinance"
-                else:
+                    y1d_hits += 1
+                elif not tiingo_blocked and allow_tiingo:
                     print(f"{ticker}: usando respaldo Tiingo...")
                     try:
                         rows = tiingo_prices(ticker)
                         source = "tiingo"
+                        tiingo_hits += 1
                     except TiingoRateLimitError:
                         tiingo_blocked = True
-                        if yf_rows:
+                        if yf_symbol in intraday_closes:
+                            used_1h = True
+                        elif yf_rows:
                             rows = yf_rows
                             source = "yfinance"
                         else:
                             raise
+                elif yf_symbol in intraday_closes:
+                    used_1h = True
+                else:
+                    rows = yf_rows
+                    source = "yfinance"
+
+                if used_1h:
+                    h_row = intraday_closes[yf_symbol]
+                    d_row = extract_unclosed_daily_row(yahoo_data, yf_symbol, expected_date) or {}
+                    merged_row = {
+                        "date": expected_date,
+                        "open": d_row.get("open") if d_row.get("open") is not None else h_row.get("open"),
+                        "high": d_row.get("high") if d_row.get("high") is not None else h_row.get("high"),
+                        "low": d_row.get("low") if d_row.get("low") is not None else h_row.get("low"),
+                        "close": h_row["close"],
+                        "adjClose": h_row["close"],
+                        "volume": d_row.get("volume") if d_row.get("volume") is not None else h_row.get("volume"),
+                    }
+                    rows = [merged_row]
+                    source = "yfinance_1h"
+                    y1h_hits += 1
 
                 if not rows:
                     raise ValueError("No se obtuvieron precios")
@@ -781,10 +947,14 @@ def run() -> None:
                         metadata.get("market_cap"),
                     )
 
-                validation_status = validate_with_yfinance(
-                    yf_symbol,
-                    latest_row,
-                    source=source,
+                validation_status = (
+                    f"respaldo cierre 1h ({expected_date})"
+                    if source == "yfinance_1h"
+                    else validate_with_yfinance(
+                        yf_symbol,
+                        latest_row,
+                        source=source,
+                    )
                 )
 
                 conn.execute(
@@ -832,6 +1002,10 @@ def run() -> None:
 
                 print(f"{ticker}: ERROR — {exc}")
 
+        print(
+            f"Resumen fuentes: 1d Yahoo={y1d_hits} | Tiingo={tiingo_hits} | "
+            f"1h Yahoo={y1h_hits} | reintentos 1d={single_retries} (recuperados={single_hits})"
+        )
         export_current(conn)
         print("Exportación CSV completada.")
 
@@ -840,4 +1014,17 @@ def run() -> None:
 
 
 if __name__ == "__main__":
-    run()
+    parser = argparse.ArgumentParser(description="Pipeline diario de precios y metadatos")
+    parser.add_argument(
+        "--only-missing",
+        action="store_true",
+        help="Solo consulta tickers cuyo último trade_date sea menor a la fecha esperada.",
+    )
+    parser.add_argument(
+        "--target-date",
+        type=str,
+        default=None,
+        help="Fecha objetivo YYYY-MM-DD (por defecto, último cierre esperado en horario ET).",
+    )
+    args = parser.parse_args()
+    run(only_missing=args.only_missing, target_date=args.target_date)

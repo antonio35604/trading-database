@@ -21,9 +21,12 @@ def run_daily_update(
     target_days: int = TARGET_REFRESH_DAYS,
     force_dividends: bool = False,
     dividend_days: int = DIVIDEND_REFRESH_DAYS,
+    only_missing: bool = False,
+    target_date: str | None = None,
 ) -> dict:
-    print("1/5 Ejecutando pipeline de precios y metadatos...")
-    run_market_pipeline()
+    mode_label = " (solo faltantes)" if only_missing else ""
+    print(f"1/5 Ejecutando pipeline de precios y metadatos{mode_label}...")
+    run_market_pipeline(only_missing=only_missing, target_date=target_date)
 
     print(f"2/5 Verificando precios objetivo de analistas (cada {target_days} días)...")
     run_targets_update(force=force_targets, max_age_days=target_days)
@@ -84,10 +87,23 @@ if __name__ == "__main__":
         default=DIVIDEND_REFRESH_DAYS,
         help="Días mínimos entre actualizaciones de métricas de dividendos (ej. 7).",
     )
+    parser.add_argument(
+        "--only-missing",
+        action="store_true",
+        help="Solo consulta precios para tickers que aún no tengan el cierre esperado.",
+    )
+    parser.add_argument(
+        "--target-date",
+        type=str,
+        default=None,
+        help="Fecha objetivo YYYY-MM-DD para --only-missing.",
+    )
     args = parser.parse_args()
     run_daily_update(
         force_targets=args.force_targets,
         target_days=args.target_days,
         force_dividends=args.force_dividends,
         dividend_days=args.dividend_days,
+        only_missing=args.only_missing,
+        target_date=args.target_date,
     )
