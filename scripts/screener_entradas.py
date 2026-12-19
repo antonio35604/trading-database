@@ -41,6 +41,11 @@ OUTPUT_COLS = [
     "hq_location",
     "in_portfolio",
     "close",
+    "target_low",
+    "target_mean",
+    "upside_pct",
+    "analysts",
+    "recommendation_mean",
     "market_cap",
     "pct_from_52w_high",
     "pct_from_52w_low",
@@ -100,6 +105,19 @@ def build_screener_df(
             """,
             conn,
         )
+        targets_df = pd.read_sql_query(
+            """
+            SELECT
+                UPPER(TRIM(ticker)) AS ticker,
+                target_low,
+                target_mean,
+                analysts,
+                recommendation,
+                recommendation_mean
+            FROM analyst_price_targets
+            """,
+            conn,
+        )
         open_tickers = load_open_tickers(conn)
     finally:
         conn.close()
@@ -115,6 +133,10 @@ def build_screener_df(
         )
 
     df = df.merge(hq_df, on="ticker", how="left")
+    df = df.merge(targets_df, on="ticker", how="left")
+    for col in ("target_low", "target_mean", "analysts", "recommendation_mean"):
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+    df["upside_pct"] = ((df["target_mean"] / df["close"]) - 1.0) * 100.0
     df["in_portfolio"] = df["ticker"].isin(open_tickers)
 
     if hq_filter:
@@ -138,11 +160,18 @@ def build_screener_df(
         (df["close"] > 0)
         & (df["market_cap"].fillna(0) >= min_market_cap)
         & (df["asset_type"].fillna("stock").str.lower() != "etf")
+        & (df["target_mean"].notna())
+        & (df["target_mean"] >= df["close"])
+        & (df["target_low"].notna())
+        & (df["target_low"] >= df["close"])
+        & (df["analysts"].fillna(0) >= 15)
+        & (df["recommendation"].fillna("").str.strip().str.lower().isin(["buy", "strong_buy"]))
     )
 
     pullback_mask = (
         base
         & (~df["in_portfolio"])
+        & (df["upside_pct"] > 10.0)
         & (df["pct_from_52w_high"].between(-25.0, -3.0, inclusive="both"))
         & (df["pct_from_52w_low"].fillna(-1) >= 15.0)
         & (df["perf_1y"].fillna(-999) > 5.0)
@@ -153,6 +182,7 @@ def build_screener_df(
     rebound_mask = (
         base
         & (~df["in_portfolio"])
+        & (df["upside_pct"] > 20.0)
         & (df["pct_from_52w_high"] < -25.0)
         & (df["pct_from_52w_low"].fillna(-1) >= 5.0)
         & (df["perf_1y"].notna())
@@ -275,6 +305,11 @@ def main() -> None:
             "sector",
             "hq_location",
             "close",
+            "target_low",
+            "target_mean",
+            "upside_pct",
+            "analysts",
+            "recommendation_mean",
             "pct_from_52w_high",
             "pct_from_52w_low",
             "perf_1w",
