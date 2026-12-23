@@ -134,7 +134,7 @@ def parse_daily_pdf(pdf_path: Path) -> list[DailyTrade]:
         # Detecta una fila de ejecución: empieza con "buy" o "sell" seguido de qty, currency, price, gross, ..., net, date
         # Permite signo negativo en gross (BUY) y un espacio dentro de qty (ej. "-0.7312471 12")
         row_m = re.match(
-            r"^(buy|sell)\s+(-?\d[\d,]*(?:\.\d+(?:\s+\d+)?)?)\s+(USD|[A-Z]{3})\s+(\d[\d,]*(?:\.\d+)?)\s+(-?\d[\d,]*(?:\.\d+)?)(.*)$",
+            r"^(buy|sell)\s+(-?\d[\d,]*(?:\.\d+(?:\s+\d+)?)?)\s*(USD|[A-Z]{3})\s+(\d[\d,]*(?:\.\d+)?)\s+(-?\d[\d,]*(?:\.\d+)?)(.*)$",
             ln,
             re.I,
         )

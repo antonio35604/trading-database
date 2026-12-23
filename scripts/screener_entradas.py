@@ -2,11 +2,17 @@ from __future__ import annotations
 
 import argparse
 import sqlite3
+import sys
 from pathlib import Path
 
 import pandas as pd
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from scripts.screener_estructura import build_estructura_df
+
 DEFAULT_CSV_PATH = ROOT_DIR / "data" / "market_current.csv"
 DEFAULT_DB_PATH = ROOT_DIR / "data" / "trading.db"
 DEFAULT_OUT_DIR = ROOT_DIR / "data" / "screeners"
@@ -46,6 +52,9 @@ OUTPUT_COLS = [
     "upside_pct",
     "analysts",
     "recommendation_mean",
+    "estructura_setup",
+    "id_patron",
+    "score_confluencias",
     "market_cap",
     "pct_from_52w_high",
     "pct_from_52w_low",
@@ -190,12 +199,6 @@ def build_screener_df(
         & (df["perf_3m"].fillna(0) > -35.0)
     )
 
-    portfolio_rebounds_mask = (
-        df["in_portfolio"]
-        & (df["pct_from_52w_high"] < -25.0)
-        & (df["perf_1w"].fillna(-999) > 2.0)
-    )
-
     parts: list[pd.DataFrame] = []
 
     pullbacks = (
@@ -214,17 +217,29 @@ def build_screener_df(
     rebounds["setup"] = "B_REBOTE_NUEVO"
     parts.append(rebounds)
 
-    port_rebounds = (
-        df.loc[portfolio_rebounds_mask]
-        .sort_values(by=["perf_1w"], ascending=[False])
-        .copy()
-    )
-    port_rebounds["setup"] = "C_CARTERA_REVISAR"
-    parts.append(port_rebounds)
-
     result = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
+    if result.empty:
+        return result
+
+    # Enriquecimiento informativo con Estructura V1.5 (sin alterar filtros)
+    est_df = build_estructura_df(
+        db_path=db_path,
+        min_score=0,
+        depth=4,
+        include_all_patterns=True,
+    )
+    if not est_df.empty:
+        est_cols = est_df[["ticker", "setup", "id_patron", "score_confluencias"]].rename(
+            columns={"setup": "estructura_setup"}
+        )
+        result = result.merge(est_cols, on="ticker", how="left")
+    else:
+        result["estructura_setup"] = pd.NA
+        result["id_patron"] = pd.NA
+        result["score_confluencias"] = pd.NA
+
     existing_cols = [c for c in OUTPUT_COLS if c in result.columns]
-    return result[existing_cols] if not result.empty else result
+    return result[existing_cols]
 
 
 def parse_args() -> argparse.Namespace:
@@ -310,6 +325,9 @@ def main() -> None:
             "upside_pct",
             "analysts",
             "recommendation_mean",
+            "estructura_setup",
+            "id_patron",
+            "score_confluencias",
             "pct_from_52w_high",
             "pct_from_52w_low",
             "perf_1w",
@@ -323,7 +341,6 @@ def main() -> None:
     for setup_key, title in [
         ("A_PULLBACK", "SETUP A: PULLBACK EN TENDENCIA"),
         ("B_REBOTE_NUEVO", "SETUP B: REBOTE TACTICO NUEVO (con 1Y)"),
-        ("C_CARTERA_REVISAR", "CARTERA: REBOTE TACTICO A REVISAR"),
     ]:
         subset = result[result["setup"] == setup_key]
         print(f"\n=== {title} ({len(subset)}) ===")
